@@ -3,7 +3,7 @@
 # Diese Datei wird von der App "MakerDash" installiert und aktualisiert.
 # Einstellungen (Pins usw.) stehen in settings.toml und werden in der App geändert.
 
-FW_VERSION = "2.4.0"
+FW_VERSION = "2.5.0"
 PROTO = 2
 BOOT_MARKER = "DASHBOOT 2"
 
@@ -501,14 +501,16 @@ def eintraege(m=None):
     elif modus_ == "BT":
         if not bt_geraete:
             liste.append(("(keine Geräte)", False, None))
+        # Zustand: 0 getrennt, 1 verbunden, 2 beschäftigt; 3/4 = getrennt/verbunden, nur über Windows schaltbar
         for n, zustand, akku in bt_geraete:
+            verbunden = zustand in (1, 4)
             if zustand == 2:
                 rechts = "..."
-            elif zustand == 1 and akku >= 0:
+            elif verbunden and akku >= 0:
                 rechts = "%d%%" % akku
             else:
                 rechts = ""
-            liste.append((("* " if zustand == 1 else "  ") + n, rechts, n))
+            liste.append((("* " if verbunden else "  ") + n, rechts, n))
     return liste
 
 
@@ -737,10 +739,15 @@ def taster_gedrueckt():
     elif modus == "BT":
         for g in bt_geraete:
             if g[0] == wert and g[1] != 2:
-                verbinden = g[1] == 0
+                verbinden = g[1] in (0, 3)
                 senden("BTCON\t%s\t%d" % (wert, 1 if verbinden else 0))
-                g[1] = 2                       # bis der PC den neuen Zustand meldet
-                menue_zeichnen()
+                if g[1] >= 3:
+                    # Maus, Handy …: der PC öffnet dafür die Bluetooth-Einstellungen
+                    gehe_zu("START")
+                    overlay_text(wert, "am PC")
+                else:
+                    g[1] = 2                   # bis der PC den neuen Zustand meldet
+                    menue_zeichnen()
                 break
 
 

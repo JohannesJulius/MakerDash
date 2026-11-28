@@ -167,13 +167,13 @@ func runSelftest() {
 	nodes := btNodes()
 	p("    %d Knoten", len(nodes))
 	for _, n := range nodes {
-		if n.battery >= 0 {
-			p("    Akku %d %%: %s", n.battery, n.id)
+		if mac, kind := btNodeMAC(n.ID); mac != "" || n.Battery >= 0 {
+			p("    %-7s %s  %q  verbunden=%d  Akku=%d  Container=%s", kind, n.ID, n.Name, n.Connected, n.Battery, n.Container)
 		}
 	}
 	p("  Audio-Endpunkte untersuchen …")
 	bl := &Bluetooth{
-		endpoints: map[string]*btEndpoint{}, targets: map[string][]string{},
+		endpoints: map[string]*btEndpoint{}, targets: map[string][]string{}, knownKS: map[string][]string{},
 		containers: map[string]windows.GUID{}, pending: map[string]btPending{},
 	}
 	bl.refresh()
@@ -185,7 +185,7 @@ func runSelftest() {
 	}
 	p("  Ergebnis:")
 	for _, d := range bl.state.Devices {
-		p("    %s  verbunden=%v  Akku=%d  schaltbar=%v  (%d Schnittstellen)", d.Name, d.Connected, d.Battery, d.CanSwitch, len(bl.targets[d.ID]))
+		p("    %s  [%s%s]  verbunden=%v  Akku=%d  schaltbar=%v  (%d Schnittstellen)", d.Name, d.Kind, map[bool]string{true: ", LE"}[d.LE], d.Connected, d.Battery, d.CanSwitch, len(bl.targets[d.ID]))
 	}
 	p("")
 	p("Fertig.")

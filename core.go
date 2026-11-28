@@ -9,7 +9,8 @@ package main
 //                MUTE\t<0/1>\t<name> (ab Firmware 2.2)
 //                SCALE\t<max1>\t<max2>\t<max3> (Prozent bei Fader ganz oben, z. B. 300 für Mikro-Boost; ab Firmware 2.4)
 //                MIXS\t<bereit 0/1>\t<aktiv oder -1>\t<name>... (ab Firmware 2.3)
-//                BT\t<name>\t<0 getrennt/1 verbunden/2 beschäftigt>\t<Akku oder -1>... (ab Firmware 2.3)
+//                BT\t<name>\t<Zustand>\t<Akku oder -1>... (ab Firmware 2.3; Zustand 0 getrennt, 1 verbunden,
+//                   2 beschäftigt, ab App 2.6 auch 3 getrennt / 4 verbunden = nur über Windows schaltbar)
 //                UPDATING | PROGRESS\t<0-100> | UPDATE_ABORT | REBOOT
 //   Pico -> PC:  PONG\tDASH\t<proto>\t<version>\t<boot ok> | F\t<1-3>\t<0-1000>
 //                SETAPP\t<name> | SETOUT\t<name> | SETIN\t<name> | MUTE (langer Druck, ab Firmware 2.2)
@@ -325,7 +326,13 @@ func handleLine(line string) {
 	case "BTCON":
 		if len(f) > 2 && bt != nil {
 			if id := lookup(lastBT, f[1]); id != "" {
-				bt.SetConnected(id, f[2] == "1")
+				if bt.CanSwitch(id) {
+					bt.SetConnected(id, f[2] == "1")
+				} else {
+					// Mäuse, Handys usw. lassen sich nur über Windows verbinden
+					openBluetoothSettings()
+					toast("info", f[1]+": In den Windows-Einstellungen verbinden oder trennen.")
+				}
 			}
 		}
 	case "SETIN":

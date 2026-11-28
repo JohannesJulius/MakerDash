@@ -620,7 +620,7 @@ func handleCommand(m uiMsg) {
 		u := m.Value
 		if strings.HasPrefix(u, "https://github.com/") || strings.HasPrefix(u, "https://circuitpython.org/") ||
 			strings.HasPrefix(u, "https://go.microsoft.com/") || strings.HasPrefix(u, "https://vb-audio.com/") ||
-			u == "ms-settings:sound" {
+			u == "ms-settings:sound" || u == "ms-settings:bluetooth" {
 			exec.Command("rundll32", "url.dll,FileProtocolHandler", u).Start()
 		}
 	case "quit":
@@ -655,4 +655,9 @@ func clampInt(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+// openBluetoothSettings öffnet "Bluetooth und Geräte" in den Windows-Einstellungen.
+func openBluetoothSettings() {
+	exec.Command("rundll32", "url.dll,FileProtocolHandler", "ms-settings:bluetooth").Start()
 }
