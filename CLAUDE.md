@@ -19,7 +19,7 @@ und 0,96"-OLED (SSD1306) steuert Windows-Lautstärken. Sprache mit dem Nutzer: *
   mit eigenem COM-Objekt), `mixer.go` (Thread, 5-ms-Takt), `jitter.go` (Puffer mit Taktausgleich,
   ohne Build-Tag – läuft auch mit `go test` unter Linux), `mix.go` (Kabel-/Mikrofonwahl, Menüs,
   Absturz-Schutz `guard-*`). Ziel ist VB-CABLE („CABLE Input“); Erkennung über den Gerätenamen.
-- Bluetooth: `bluetooth.go` – Liste über `bluetoothapis.dll`, Verbinden/Trennen über
+- Bluetooth: `bluetooth.go` + `btmerge.go` – Liste über `bluetoothapis.dll` und Geräteknoten (auch LE), Verbinden/Trennen über
   `IKsControl` + `KSPROPSETID_BtAudio` (wie ToothTray), Akku über `cfgmgr32` (DEVPKEY am BTHENUM-Knoten).
 - Symbole: `python3 tools/mkicon.py`, danach `rsrc -arch amd64 -manifest app.manifest -ico icon.ico
   -o rsrc_windows_amd64.syso` (github.com/akavel/rsrc).
@@ -42,6 +42,7 @@ cd tools/picosim && python3 test_v2.py     # Firmware in simulierter CircuitPyth
 python3 tools/picosim/test_labels.py       # Textpositionen mit echten Adafruit-Bibliotheken (Blinka)
 cd tools/picosim && python3 test_v23.py    # Menüs „Mikro-Mix“ und „Bluetooth“ (Firmware 2.3)
 cd tools/picosim && python3 test_v24.py    # Mikro-Boost-Anzeige (SCALE, Firmware 2.4)
+cd tools/picosim && python3 test_v25.py    # Bluetooth-Menü mit allen Geräten (Firmware 2.5)
 tools/mixtest/run.sh 20                    # Mixer unter Wine + PulseAudio: Sinus -> Test-Mikrofon -> Kabel, wertet Aussetzer aus
 tools/picosim/e2e_mix.sh                   # simulierte Firmware bedient das Mix-Menü der echten .exe unter Wine
 ```
@@ -51,7 +52,7 @@ Wine kann WebView2, Audio-Sitzungen und das Umschalten des Standardgeräts (IPol
 nachbilden – das muss auf echtem Windows geprüft werden. `tools/picosim/e2e_fw.py` verbindet die
 simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
 
-## Stand (17.11.2026)
+## Stand (28.11.2026)
 - 2.0.0: Fenster blieb auf echtem Windows schwarz (WebView2 in verstecktes Fenster eingebettet).
 - 2.0.1: Fenster wird vor dem Einbetten angezeigt, `Show()` + `Resize()` danach, Log-Diagnose,
   Ausweichweg über Datei. **Auf echtem Windows bestätigt: App läuft (30.09.2026).**
@@ -92,6 +93,15 @@ simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
   Werte verzögert zurück (`levels`) und das Gerätebild wurde bei jedem `state` neu gezeichnet. Jetzt:
   `mergeLevels` behält eigene Werte 1,2 s, kein Neuzeichnen von `#devArt` während `drag`,
   Greif-Abstand zur Kappenmitte. Test: `python3 tools/uitest/drag.py` (bildet das Echo nach).
+- 2.6.0 (28.11.2026): Bluetooth zeigt alle gekoppelten Geräte. Zusammenführung in `btmerge.go`
+  (ohne Build-Tag, Tests `btmerge_test.go`): BluetoothFindFirstDevice + Geräteknoten `BTHENUM\DEV_*`
+  und `BTHLE\DEV_*` (Name DEVPKEY_NAME, verbunden {83DA6326-…},15) + Audio-Endpunkte; LE-Knoten mit
+  gleichem Container werden mit dem klassischen Gerät zusammengefasst. Nur Audiogeräte sind
+  schaltbar (`CanSwitch`); `knownKS` merkt sich Treiber-Schnittstellen, `inspect` cached nur sichere
+  Ergebnisse. Zeile `BT`: Zustand 3/4 = nur über Windows (PC öffnet `ms-settings:bluetooth`).
+  Firmware 2.5.0 (`test_v25.py`). **Wine 9.0 im neuen Container stürzt bei jedem Aufruf ab
+  („free(): invalid pointer“, auch mit Vorversion) – Wine-Tests liefen für 2.6.0 nicht.**
+  BLE-Knoten und Verbunden-Eigenschaft sind auf echtem Windows ungeprüft.
 - `tools/picosim/sim.py` nutzt die echten Adafruit-Bibliotheken, wenn Blinka installiert ist
   (`pip install adafruit-blinka-displayio`) – dann sind die Bilder pixelgenau; `SIM_FAKE=1` erzwingt
   die alte Nachbildung. Wine ist per `apt-get install wine64` installierbar.

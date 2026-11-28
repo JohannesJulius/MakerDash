@@ -44,6 +44,8 @@ var (
 	ksPropSetBtAudio   = mustGUID("{7FA06C40-B8F6-4C7E-8556-E8C33A12E54D}")
 
 	devpkeyBattery     = propertyKey{mustGUID("{104EA319-6EE2-4701-BD47-8DDBF425BBE5}"), 2}
+	devpkeyConnected   = propertyKey{mustGUID("{83DA6326-97A6-4088-9453-A1923F573B29}"), 15} // Gerät verbunden (BOOLEAN)
+	devpkeyName        = propertyKey{mustGUID("{B725F130-47EF-101A-A5F1-02608C9EBAC0}"), 10} // DEVPKEY_NAME
 	devpkeyContainerID = propertyKey{mustGUID("{8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C}"), 2}
 )
 
@@ -58,6 +60,8 @@ const (
 	cmLocatePhantom    = 0x1
 	devpropTypeByte    = 0x3
 	devpropTypeGUID    = 0xD
+	devpropTypeBoolean = 0x11
+	devpropTypeString  = 0x12
 )
 
 type btSearchParams struct {
@@ -89,16 +93,6 @@ type ksProperty struct {
 	Flags uint32
 }
 
-// BTDevice ist ein gekoppeltes Bluetooth-Audiogerät.
-type BTDevice struct {
-	ID        string `json:"id"` // Adresse, 12 Hex-Zeichen
-	Name      string `json:"name"`
-	Connected bool   `json:"connected"`
-	Battery   int    `json:"battery"` // 0..100, -1 = unbekannt
-	CanSwitch bool   `json:"canSwitch"`
-	Busy      string `json:"busy,omitempty"` // "connect" / "disconnect", solange ein Befehl läuft
-}
-
 type BTState struct {
 	Available bool       `json:"available"` // Bluetooth-Adapter vorhanden und eingeschaltet
 	Devices   []BTDevice `json:"devices"`
@@ -118,6 +112,7 @@ func (a BTState) equal(b BTState) bool {
 
 type btEndpoint struct {
 	isBT      bool
+	final     bool   // Ergebnis sicher (Topologie gelesen) – sonst beim nächsten Durchlauf neu versuchen
 	ksID      string // Treiber-Schnittstelle hinter dem Endpunkt
 	container windows.GUID
 	hasCont   bool
@@ -139,6 +134,7 @@ type Bluetooth struct {
 	enum       deviceEnumerator
 	endpoints  map[string]*btEndpoint  // Endpunkt-ID -> Ergebnis der Untersuchung
 	targets    map[string][]string     // Adresse -> Treiber-Schnittstellen (für Verbinden/Trennen)
+	knownKS    map[string][]string     // zuletzt gesehene Schnittstellen – falls die Endpunkte kurz fehlen
 	containers map[string]windows.GUID // Adresse -> Container-ID
 	pending    map[string]btPending
 }
@@ -149,6 +145,7 @@ func NewBluetooth(onChange func(BTState)) *Bluetooth {
 		onChange:   onChange,
 		endpoints:  map[string]*btEndpoint{},
 		targets:    map[string][]string{},
+		knownKS:    map[string][]string{},
 		containers: map[string]windows.GUID{},
 		pending:    map[string]btPending{},
 	}
@@ -224,7 +221,7 @@ func btPaired() []btDeviceInfo {
 		return nil
 	}
 	sp := heap[btSearchParams]()
-	*sp = btSearchParams{ReturnAuthenticated: 1, ReturnRemembered: 1, ReturnConnected: 1}
+	*sp = btSearchParams{ReturnAuthenticated: 1, ReturnRemembered: 1, ReturnConnected: 1, ReturnUnknown: 1}
 	sp.Size = uint32(unsafe.Sizeof(*sp))
 	info := heap[btDeviceInfo]()
 	info.Size = uint32(unsafe.Sizeof(*info))
@@ -253,13 +250,14 @@ func (b *Bluetooth) inspect(d device) *btEndpoint {
 	ep.container, ep.hasCont = d.propertyGUID(pkeyDeviceContainerID)
 	topo, err := d.activate(&iidIDeviceTopology)
 	if err != nil {
-		return ep
+		return ep // z. B. Gerät gerade nur halb erreichbar – später noch einmal
 	}
 	defer topo.Release()
 	n := heap[uint32]()
 	if hr := topo.call(3, ptr(n)); int32(hr) < 0 {
 		return ep
 	}
+	ep.final = true
 	for i := uint32(0); i < *n && i < 16; i++ {
 		pc := heap[comObj]()
 		if hr := topo.call(4, uintptr(i), ptr(pc)); int32(hr) < 0 || *pc == 0 {
@@ -308,7 +306,7 @@ func (b *Bluetooth) scanEndpoints() (byContainer map[windows.GUID]*btGroup, loos
 			id := d.ID()
 			state := d.State()
 			ep := b.endpoints[id]
-			if ep == nil && id != "" {
+			if (ep == nil || !ep.final) && id != "" {
 				ep = b.inspect(d)
 				b.endpoints[id] = ep
 				if ep.isBT {
@@ -344,51 +342,71 @@ func (b *Bluetooth) scanEndpoints() (byContainer map[windows.GUID]*btGroup, loos
 	return
 }
 
-// btNodes liest für alle Bluetooth-Geräteknoten Container-ID und Akkustand.
-type btNode struct {
-	id        string // Instanz-ID in Großbuchstaben
-	container windows.GUID
-	hasCont   bool
-	battery   int
-}
-
-func btNodes() []btNode {
+// btNodes liest alle Bluetooth-Geräteknoten (klassisch: BTHENUM, LE: BTHLE) mit Name,
+// Container-ID, Akkustand und "verbunden".
+func btNodes() []btNodeInfo {
 	if procCMListSize.Find() != nil || procCMGetDevProp.Find() != nil {
 		return nil
 	}
-	filter, _ := windows.UTF16PtrFromString("BTHENUM")
-	size := heap[uint32]()
-	if r, _, _ := procCMListSize.Call(ptr(size), ptr(filter), cmFilterEnumerator); r != 0 || *size < 2 {
-		return nil
-	}
-	buf := make([]uint16, *size+64)
-	if r, _, _ := procCMList.Call(ptr(filter), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), cmFilterEnumerator); r != 0 {
-		return nil
-	}
-	runtime.KeepAlive(filter)
-	var out []btNode
-	for start := 0; start < len(buf) && buf[start] != 0; {
-		end := start
-		for end < len(buf) && buf[end] != 0 {
-			end++
+	var out []btNodeInfo
+	for _, enum := range []string{"BTHENUM", "BTHLE"} {
+		filter, _ := windows.UTF16PtrFromString(enum)
+		size := heap[uint32]()
+		if r, _, _ := procCMListSize.Call(ptr(size), ptr(filter), cmFilterEnumerator); r != 0 || *size < 2 {
+			continue
 		}
-		id := windows.UTF16ToString(buf[start:end])
-		node := btNode{id: strings.ToUpper(id), battery: -1}
-		inst := heap[uint32]()
-		if r, _, _ := procCMLocate.Call(ptr(inst), uintptr(unsafe.Pointer(&buf[start])), cmLocatePhantom); r == 0 {
-			var g windows.GUID
-			if devNodeProp(*inst, devpkeyContainerID, devpropTypeGUID, unsafe.Pointer(&g), 16) {
-				node.container, node.hasCont = g, true
-			}
-			var level uint8
-			if devNodeProp(*inst, devpkeyBattery, devpropTypeByte, unsafe.Pointer(&level), 1) && level <= 100 {
-				node.battery = int(level)
-			}
+		buf := make([]uint16, *size+64)
+		if r, _, _ := procCMList.Call(ptr(filter), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), cmFilterEnumerator); r != 0 {
+			continue
 		}
-		out = append(out, node)
-		start = end + 1
+		runtime.KeepAlive(filter)
+		for start := 0; start < len(buf) && buf[start] != 0; {
+			end := start
+			for end < len(buf) && buf[end] != 0 {
+				end++
+			}
+			node := btNodeInfo{ID: strings.ToUpper(windows.UTF16ToString(buf[start:end])), Battery: -1, Connected: -1}
+			inst := heap[uint32]()
+			if r, _, _ := procCMLocate.Call(ptr(inst), uintptr(unsafe.Pointer(&buf[start])), cmLocatePhantom); r == 0 {
+				var g windows.GUID
+				if devNodeProp(*inst, devpkeyContainerID, devpropTypeGUID, unsafe.Pointer(&g), 16) {
+					node.Container = g.String()
+				}
+				var level uint8
+				if devNodeProp(*inst, devpkeyBattery, devpropTypeByte, unsafe.Pointer(&level), 1) && level <= 100 {
+					node.Battery = int(level)
+				}
+				var on uint8
+				if devNodeProp(*inst, devpkeyConnected, devpropTypeBoolean, unsafe.Pointer(&on), 1) {
+					node.Connected = 0
+					if on != 0 {
+						node.Connected = 1
+					}
+				}
+				if mac, _ := btNodeMAC(node.ID); mac != "" {
+					node.Name = devNodeString(*inst, devpkeyName)
+				}
+			}
+			out = append(out, node)
+			start = end + 1
+		}
 	}
 	return out
+}
+
+// devNodeString liest eine Text-Eigenschaft eines Geräteknotens.
+func devNodeString(inst uint32, key propertyKey) string {
+	k := heap[propertyKey]()
+	*k = key
+	typ := heap[uint32]()
+	size := heap[uint32]()
+	buf := make([]uint16, 260)
+	*size = uint32(len(buf) * 2)
+	r, _, _ := procCMGetDevProp.Call(uintptr(inst), ptr(k), ptr(typ), uintptr(unsafe.Pointer(&buf[0])), ptr(size), 0)
+	if r != 0 || *typ != devpropTypeString {
+		return ""
+	}
+	return windows.UTF16ToString(buf)
 }
 
 func devNodeProp(inst uint32, key propertyKey, wantType uint32, dst unsafe.Pointer, n uint32) bool {
@@ -407,90 +425,54 @@ func devNodeProp(inst uint32, key propertyKey, wantType uint32, dst unsafe.Point
 }
 
 func (b *Bluetooth) refresh() {
-	st := BTState{Available: btAdapterPresent(), Devices: []BTDevice{}}
-	paired := btPaired()
-	groups, loose := b.scanEndpoints()
-	nodes := btNodes()
-	targets := map[string][]string{}
-	now := time.Now()
-
-	for _, p := range paired {
-		mac := btMac(p.Address)
-		name := strings.TrimSpace(windows.UTF16ToString(p.Name[:]))
-		if name == "" {
-			continue
-		}
-		dev := BTDevice{ID: mac, Name: name, Battery: -1}
-
-		// Container-ID und Akkustand aus den Geräteknoten
-		var cont windows.GUID
-		hasCont := false
-		for _, n := range nodes {
-			if !strings.Contains(n.id, mac) {
-				continue
-			}
-			if n.hasCont && !hasCont {
-				cont, hasCont = n.container, true
-			}
-			if n.battery >= 0 {
-				dev.Battery = n.battery
-			}
-		}
-
-		// Audio-Endpunkte dieses Geräts
-		var g *btGroup
-		if hasCont {
-			g = groups[cont]
-		}
-		if g == nil {
-			for _, cand := range groups {
-				for _, ks := range cand.ksIDs {
-					if macInPath(ks, mac) {
-						g = cand
-					}
-				}
-			}
-		}
-		if g == nil {
-			for _, cand := range loose {
-				for i, ks := range cand.ksIDs {
-					if macInPath(ks, mac) || strings.Contains(strings.ToLower(cand.names[i]), strings.ToLower(name)) {
-						g = cand
-					}
-				}
-			}
-		}
-		isAudio := (p.ClassOfDevice>>8)&0x1F == 0x04
-		if g == nil && !isAudio {
-			continue // Maus, Tastatur, Handy … – hier nicht von Interesse
-		}
-		if g != nil {
-			dev.CanSwitch = true
-			dev.Connected = g.active
-			targets[mac] = g.ksIDs
-		} else {
-			dev.Connected = p.Connected != 0
-		}
-		if !dev.Connected {
-			dev.Battery = -1 // der gespeicherte Wert wäre veraltet
-		}
-		if pd, ok := b.pending[mac]; ok {
-			if pd.connect == dev.Connected || now.After(pd.until) {
-				delete(b.pending, mac)
-			} else if pd.connect {
-				dev.Busy = "connect"
-			} else {
-				dev.Busy = "disconnect"
-			}
-		}
-		st.Devices = append(st.Devices, dev)
+	st := BTState{Available: btAdapterPresent()}
+	var classic []btClassic
+	for _, p := range btPaired() {
+		classic = append(classic, btClassic{
+			MAC: btMac(p.Address), Name: windows.UTF16ToString(p.Name[:]),
+			Class: p.ClassOfDevice, Connected: p.Connected != 0,
+		})
 	}
-	sort.SliceStable(st.Devices, func(i, j int) bool {
-		if st.Devices[i].Connected != st.Devices[j].Connected {
-			return st.Devices[i].Connected
+	byCont, loose := b.scanEndpoints()
+	var groups []btAudioGroup
+	for cont, g := range byCont {
+		groups = append(groups, btAudioGroup{Container: cont.String(), Active: g.active, KS: g.ksIDs, Names: g.names})
+	}
+	for _, g := range loose {
+		groups = append(groups, btAudioGroup{Active: g.active, KS: g.ksIDs, Names: g.names})
+	}
+	sort.Slice(groups, func(i, j int) bool { return groups[i].Container < groups[j].Container })
+	devs, targets := btMerge(classic, btNodes(), groups, b.knownKS)
+	now := time.Now()
+	for i := range devs {
+		d := &devs[i]
+		if pd, ok := b.pending[d.ID]; ok {
+			if pd.connect == d.Connected || now.After(pd.until) {
+				delete(b.pending, d.ID)
+			} else if pd.connect {
+				d.Busy = "connect"
+			} else {
+				d.Busy = "disconnect"
+			}
 		}
-		return strings.ToLower(st.Devices[i].Name) < strings.ToLower(st.Devices[j].Name)
-	})
+	}
+	if devs == nil {
+		devs = []BTDevice{}
+	}
+	st.Devices = devs
+	// Gekoppelte Geräte, die verschwunden sind (entkoppelt), aus dem Gedächtnis streichen
+	paired := map[string]bool{}
+	for _, d := range devs {
+		paired[d.ID] = true
+	}
+	for mac, ks := range targets {
+		b.knownKS[mac] = ks
+	}
+	for mac := range b.knownKS {
+		if !paired[mac] {
+			delete(b.knownKS, mac)
+		}
+	}
 	b.targets = targets
 
 	b.mu.Lock()
@@ -500,6 +482,18 @@ func (b *Bluetooth) refresh() {
 	if changed && b.onChange != nil {
 		b.onChange(st)
 	}
+}
+
+// CanSwitch: Kann MakerDash dieses Gerät selbst verbinden/trennen?
+func (b *Bluetooth) CanSwitch(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, d := range b.state.Devices {
+		if d.ID == id {
+			return d.CanSwitch
+		}
+	}
+	return false
 }
 
 func (b *Bluetooth) setConnected(mac string, on bool) {

@@ -17,7 +17,7 @@ Raspberry Pi Pico 2 steuern Systemlautstärke, Mikrofon und einzelne Programme u
 - **Mikro-Mix:** Ton eines Programms zusammen mit der eigenen Stimme als Mikrofon ausgeben
   (Discord, OBS, Spiele-Chat) – braucht einmalig das kostenlose [VB-CABLE](https://vb-audio.com/Cable/)
 - **Mikro-Boost:** Mikrofon im Mikro-Mix bis 200/300/400 % verstärken, auf einen Fader legbar
-- **Bluetooth:** gekoppelte Kopfhörer und Lautsprecher verbinden/trennen, mit Akkustand
+- **Bluetooth:** alle gekoppelten Geräte wie in Windows; Kopfhörer und Lautsprecher verbinden/trennen, mit Akkustand
 - **Software-Modus:** ohne angeschlossenes Dashboard regelst du die drei Kanäle direkt in der App
 - **Menü am Dashboard:** Programm für Fader 3, Ausgabegerät, Mikrofon, Mikro-Mix und Bluetooth
 - **Display:** Start-Animation, Lautstärke-Anzeige, Bildschirmschoner

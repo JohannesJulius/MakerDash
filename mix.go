@@ -234,7 +234,7 @@ func mixLine(items []menuItem, cur int, st AudioState, c *Config) string {
 
 // ---------------- Bluetooth ----------------
 
-// btMenu: Einträge und Zeile fürs Dashboard: "BT\t<name>\t<0 getrennt/1 verbunden/2 beschäftigt>\t<Akku oder -1>…"
+// btMenu: Einträge und Zeile fürs Dashboard: "BT\t<name>\t<Zustand, siehe btMenuState>\t<Akku oder -1>…"
 func btMenu() (items []menuItem, line string) {
 	var b strings.Builder
 	b.WriteString("BT")
@@ -242,19 +242,11 @@ func btMenu() (items []menuItem, line string) {
 		return nil, b.String()
 	}
 	used := map[string]bool{}
+	// alle gekoppelten Geräte wie in den Windows-Einstellungen; Zustand 3/4 = nur über Windows schaltbar
 	for _, d := range bt.State().Devices {
-		if !d.CanSwitch {
-			continue
-		}
 		name := uniqueName(sanitize(d.Name), used)
 		items = append(items, menuItem{name, d.ID})
-		state := 0
-		if d.Busy != "" {
-			state = 2
-		} else if d.Connected {
-			state = 1
-		}
-		b.WriteString("\t" + name + "\t" + strconv.Itoa(state) + "\t" + strconv.Itoa(d.Battery))
+		b.WriteString("\t" + name + "\t" + strconv.Itoa(btMenuState(d)) + "\t" + strconv.Itoa(d.Battery))
 	}
 	return items, b.String()
 }
