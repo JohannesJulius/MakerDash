@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-//go:embed firmware
+//go:embed all:firmware
 var firmwareFS embed.FS
 
 const (
@@ -57,7 +57,13 @@ type fwFile struct {
 func firmwareFiles() []fwFile {
 	var files []fwFile
 	fs.WalkDir(firmwareFS, "firmware", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == "__pycache__" {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		data, _ := firmwareFS.ReadFile(p)
