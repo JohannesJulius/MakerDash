@@ -5,7 +5,7 @@
 # Die Anzeige steckt in anzeige_oled.py (0,96"-OLED) bzw. anzeige_rund.py (1,28"-Rund-TFT);
 # welches Display angeschlossen ist, erkennt die Firmware beim Start selbst.
 
-FW_VERSION = "2.6.0"
+FW_VERSION = "2.6.1"
 PROTO = 2
 BOOT_MARKER = "DASHBOOT 2"
 

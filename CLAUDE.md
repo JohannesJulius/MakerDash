@@ -115,6 +115,10 @@ simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
   (Anordnung noch offen – für das Gerätebild eine Skizze erbitten); das alte OLED-Panel bekommt ein
   Freund. Test: `cd tools/picosim && python3 test_rund.py`; `SIM_DISPLAY=rund` auch für e2e_mix.sh.
   **Rundes Display nicht auf echter Hardware geprüft** (Geschwindigkeit, Speicher, Farben/Inversion).
+- 2.7.1 (16.12.2026): `//go:embed all:firmware` – ohne `all:` fehlten alle Dateien mit `_` am Anfang
+  (`adafruit_display_text/__init__.py` -> „no module named …LabelBase“ auf neuem Pico; Johannes'
+  alter Pico hatte die Datei noch). `__pycache__` wird übersprungen, Test `TestFirmwareEnthaeltInit`.
+  Firmware 2.6.1 (nur Versionssprung, damit neu aufgespielt wird).
 - Wine im Container: stürzt mit gesetztem `TMPDIR` ab („free(): invalid pointer“) – `unset TMPDIR`
   bzw. `env -u TMPDIR wine …` (in den Testskripten eingebaut).
 - `tools/picosim/sim.py` nutzt die echten Adafruit-Bibliotheken, wenn Blinka installiert ist

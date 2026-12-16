@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -239,5 +240,22 @@ func TestPongDisplay(t *testing.T) {
 	r, _ = parsePong("PONG\tDASH\t2\t2.5.0\t1") // ältere Firmware
 	if r.Display != "" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// go:embed lässt ohne "all:" Dateien weg, die mit "_" beginnen – dann fehlt
+// adafruit_display_text/__init__.py (LabelBase) auf einem neuen Pico.
+func TestFirmwareEnthaeltInit(t *testing.T) {
+	var gefunden bool
+	for _, f := range firmwareFiles() {
+		if strings.Contains(f.rel, "__pycache__") {
+			t.Fatalf("Cache-Datei eingebettet: %s", f.rel)
+		}
+		if f.rel == "lib/adafruit_display_text/__init__.py" && bytes.Contains(f.data, []byte("class LabelBase")) {
+			gefunden = true
+		}
+	}
+	if !gefunden {
+		t.Fatal("lib/adafruit_display_text/__init__.py fehlt in der eingebetteten Firmware")
 	}
 }
