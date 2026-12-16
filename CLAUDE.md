@@ -44,6 +44,7 @@ cd tools/picosim && python3 test_v23.py    # Menüs „Mikro-Mix“ und „Bluet
 cd tools/picosim && python3 test_v24.py    # Mikro-Boost-Anzeige (SCALE, Firmware 2.4)
 cd tools/picosim && python3 test_v25.py    # Bluetooth-Menü mit allen Geräten (Firmware 2.5)
 cd tools/picosim && python3 test_rund.py   # rundes 1,28"-Display (Farbe, echte Bibliotheken)
+cd tools/picosim && python3 bench_rund.py  # rundes Display: übertragene Pixel je Bild beim Fader-Schieben
 tools/mixtest/run.sh 20                    # Mixer unter Wine + PulseAudio: Sinus -> Test-Mikrofon -> Kabel, wertet Aussetzer aus
 tools/picosim/e2e_mix.sh                   # simulierte Firmware bedient das Mix-Menü der echten .exe unter Wine
 ```
@@ -119,6 +120,14 @@ simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
   (`adafruit_display_text/__init__.py` -> „no module named …LabelBase“ auf neuem Pico; Johannes'
   alter Pico hatte die Datei noch). `__pycache__` wird übersprungen, Test `TestFirmwareEnthaeltInit`.
   Firmware 2.6.1 (nur Versionssprung, damit neu aufgespielt wird).
+- 2.7.2 (16.12.2026): Rundes Display war beim Fader-Bewegen träge (Menü flüssig) – Palette-Färbung
+  ließ jedes Bild den ganzen Bildschirm übertragen. Jetzt `ring.bin` = Pixellisten je Schritt
+  (`tools/mkring.py`), `_ring_faerben` färbt nur Pixel zwischen altem und neuem Schritt um; Palette
+  (= ganzer Bildschirm) ändert sich nur bei hell/gedämpft. Texte nur bei Änderung setzen,
+  `@_gesammelt` (auto_refresh aus während einer Funktion). `rund_zahl.bdf` eng zugeschnitten
+  (`eng` in mkfont.py, KORREKTUR (47,1)), Bilder pixelgleich. Messung: `python3 tools/picosim/bench_rund.py`
+  (Pixel je Bild beim Fader-Schieben: vorher Mittel 77 399, jetzt 13 754). Firmware 2.6.2.
+  Johannes' erstes rundes Display hat einen Riss (wird getauscht); Display startet auf echter Hardware.
 - Wine im Container: stürzt mit gesetztem `TMPDIR` ab („free(): invalid pointer“) – `unset TMPDIR`
   bzw. `env -u TMPDIR wine …` (in den Testskripten eingebaut).
 - `tools/picosim/sim.py` nutzt die echten Adafruit-Bibliotheken, wenn Blinka installiert ist

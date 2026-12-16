@@ -5,8 +5,12 @@
 #   - in der Mitte das Programm auf Fader 3 und darunter das Ausgabegerät
 #   - unten in der Lücke Marken für "stumm" und "MIX"
 # Bewegt man einen Fader, leuchtet sein Bogen auf und die Mitte zeigt Name und Prozent.
-# Die Bögen sind ein vorberechnetes Bild (ring.bin); eingefärbt wird nur über die Palette.
+# Die Bögen kommen aus ring.bin (Pixelliste je Fader-Schritt, tools/mkring.py). Bewegt sich ein
+# Fader, werden nur die Pixel zwischen altem und neuem Schritt umgefärbt – displayio überträgt dann
+# nur dieses Stück. Die Palette (und damit der ganze Bildschirm) ändert sich nur, wenn die Bögen
+# hell/gedämpft wechseln (Einblendung an/aus).
 
+import array
 import math
 import time
 import busio
@@ -53,7 +57,7 @@ FONT_ZAHL = bitmap_font.load_font("/fonts/rund_zahl.bdf")
 korrektur(FONT_KLEIN, 12, 10)
 korrektur(FONT_MENUE, 18, 11)
 korrektur(FONT_GROSS, 24, 17)
-korrektur(FONT_ZAHL, 47, 31)
+korrektur(FONT_ZAHL, 47, 1)
 ZEICHEN = "".join(chr(c) for c in range(32, 127)) + "äöüÄÖÜß°"
 
 M = 120                                     # Mitte
@@ -106,41 +110,53 @@ class Pille:
 
 
 # ---------- Ringe ----------
-ring_bmp = displayio.Bitmap(240, 240, 1 + 3 * SCHRITTE)
-ring_pal = displayio.Palette(1 + 3 * SCHRITTE)
+# Farbnummern: 0 Hintergrund, 1..3 leerer Teil von Ring 0..2, 4..6 gefüllter Teil
+ring_bmp = displayio.Bitmap(240, 240, 7)
+ring_pal = displayio.Palette(7)
 ring_pal[0] = SCHWARZ
 
 
 def _ring_laden():
-    try:
-        import bitmaptools
-        with open("/ring.bin", "rb") as f:
-            bitmaptools.readinto(ring_bmp, f, 8)
-        return
-    except ImportError:
-        pass
-    with open("/ring.bin", "rb") as f:          # ohne bitmaptools (Simulation): langsam, aber gleich
-        for y in range(240):
-            zeile = f.read(240)
-            for x in range(240):
-                v = zeile[x]
-                if v:
-                    ring_bmp[x, y] = v
+    n = 3 * SCHRITTE + 1
+    starts = array.array("H", range(n))
+    with open("/ring.bin", "rb") as f:
+        f.readinto(starts)
+        pixel = array.array("H", range(starts[n - 1]))
+        f.readinto(pixel)
+    for k in range(3):
+        for j in range(starts[k * SCHRITTE], starts[(k + 1) * SCHRITTE]):
+            ring_bmp[pixel[j]] = 1 + k
+    return starts, pixel
 
 
-_ring_laden()
+_starts, _pixel = _ring_laden()
 ring_tg = displayio.TileGrid(ring_bmp, pixel_shader=ring_pal)
-_farben = [None] * (1 + 3 * SCHRITTE)
+_farben = [None] * 7
+_stufen = [0, 0, 0]
 _stand = {"werte": [0, 0, 0], "skala": [100, 100, 100], "gesperrt": False, "fokus": None}
 
 
+def _farbe(i, f):
+    if _farben[i] != f:
+        _farben[i] = f
+        ring_pal[i] = f
+
+
 def _ring_faerben(k, stufe, voll, leer):
-    basis = 1 + k * SCHRITTE
-    for s in range(SCHRITTE):
-        f = voll if s < stufe else leer
-        if _farben[basis + s] != f:
-            _farben[basis + s] = f
-            ring_pal[basis + s] = f
+    _farbe(1 + k, leer)
+    _farbe(4 + k, voll)
+    alt = _stufen[k]
+    if stufe == alt:
+        return
+    basis = k * SCHRITTE
+    if stufe > alt:
+        a, b, wert = _starts[basis + alt], _starts[basis + stufe], 4 + k
+    else:
+        a, b, wert = _starts[basis + stufe], _starts[basis + alt], 1 + k
+    bmp, px = ring_bmp, _pixel
+    for j in range(a, b):
+        bmp[px[j]] = wert
+    _stufen[k] = stufe
 
 
 def _ringe_zeichnen():
@@ -160,9 +176,11 @@ def _ringe_zeichnen():
         p = boost_punkte[k]
         if skala[k] > 100:
             x, y = _punkt(START_GRAD + BOGEN_GRAD * 100 / skala[k], (RINGE[k][0] + RINGE[k][1]) / 2)
-            p.x, p.y = int(x), int(y)
-            p.hidden = False
-        else:
+            if (p.x, p.y) != (int(x), int(y)):
+                p.x, p.y = int(x), int(y)
+            if p.hidden:
+                p.hidden = False
+        elif not p.hidden:
             p.hidden = True
 
 
@@ -427,34 +445,58 @@ def start_hinweis(gesperrt, an):
     return False
 
 
+def _text(lbl, t, farbe=None):
+    """Nur setzen, was sich ändert – jedes Setzen zeichnet das Label neu."""
+    if lbl.text != t:
+        lbl.text = t
+    if farbe is not None and lbl.color != farbe:
+        lbl.color = farbe
+
+
+def _gesammelt(fn):
+    """Alle Änderungen einer Funktion in einem Bild übertragen statt Stück für Stück."""
+    def f(*a):
+        an = display.auto_refresh
+        display.auto_refresh = False
+        try:
+            return fn(*a)
+        finally:
+            display.auto_refresh = an
+    return f
+
+
+@_gesammelt
 def fader_werte(werte, skala, gesperrt):
     _stand["werte"], _stand["skala"], _stand["gesperrt"] = list(werte), list(skala), gesperrt
     if display.root_group is haupt:
         _ringe_zeichnen()
 
 
+@_gesammelt
 def overlay_fader(i, name, wert, skala, gesperrt):
     _stand["fokus"] = i
     _ringe_zeichnen()
-    ov_name.text = kuerzen(FONT_MENUE, name, 150)
+    _text(ov_name, kuerzen(FONT_MENUE, name, 150))
     if gesperrt:
         schrift_setzen(ov_wert, FONT_GROSS, "Fader 3")
-        ov_wert.color = GEDAEMPFT
-        ov_unter.text, ov_unter.color = "erst ganz runter", BERNSTEIN
+        _text(ov_wert, ov_wert.text, GEDAEMPFT)
+        _text(ov_unter, "erst ganz runter", BERNSTEIN)
     else:
         schrift_setzen(ov_wert, FONT_ZAHL, "%d%%" % ((wert * skala + 500) // 1000))
-        ov_wert.color = TEXT
-        ov_unter.text, ov_unter.color = ("bis %d %%" % skala if skala > 100 else ""), GEDAEMPFT
-    ov_unter.hidden = False
+        _text(ov_wert, ov_wert.text, TEXT)
+        _text(ov_unter, "bis %d %%" % skala if skala > 100 else "", GEDAEMPFT)
+    if ov_unter.hidden:
+        ov_unter.hidden = False
 
 
+@_gesammelt
 def overlay_text(name, wert):
     _stand["fokus"] = -1
     _ringe_zeichnen()
-    ov_name.text = kuerzen(FONT_MENUE, name, 150)
+    _text(ov_name, kuerzen(FONT_MENUE, name, 150))
     _gross(ov_wert, wert, 156)
-    ov_wert.color = TEXT
-    ov_unter.text = ""
+    _text(ov_wert, ov_wert.text, TEXT)
+    _text(ov_unter, "")
 
 
 def update_fortschritt(prozent):
