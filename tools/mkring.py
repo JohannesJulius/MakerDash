@@ -1,9 +1,14 @@
-"""Erzeugt firmware/ring.bin: 240×240 Bytes für die drei Fader-Bögen auf dem runden Display.
-Jedes Pixel enthält 0 (Hintergrund) oder 1 + Ring*80 + Schritt – die Firmware färbt die Bögen
-dann nur über die Palette ein. So kostet eine Fader-Bewegung keine Pixel-Rechnerei auf dem Pico.
+"""Erzeugt firmware/ring.bin für die drei Fader-Bögen auf dem runden Display: für jeden der
+3 × 80 Schritte die Liste seiner Pixel. Aufbau (alles uint16, little endian):
+  241 Startpositionen (Eintrag i = Ring*80 + Schritt, der letzte = Gesamtzahl), danach die Pixel
+  als y*240 + x, nach Schritt sortiert.
+Bewegt sich ein Fader, färbt die Firmware nur die Pixel zwischen altem und neuem Schritt um. Dadurch
+überträgt displayio nur dieses kleine Stück statt des ganzen Bildschirms (wie bei einer Änderung der
+Palette).
 Die Maße müssen zu RINGE / SCHRITTE / START_GRAD / BOGEN_GRAD in firmware/anzeige_rund.py passen."""
 import math
 import os
+import struct
 
 GROESSE = 240
 RINGE = ((106, 114), (95, 103), (84, 92))   # innen, außen – Fader 1 außen, Fader 3 innen
@@ -13,7 +18,7 @@ START_GRAD, BOGEN_GRAD = -135.0, 270.0      # im Uhrzeigersinn ab 12 Uhr: von 7:
 
 def main():
     c = (GROESSE - 1) / 2
-    out = bytearray(GROESSE * GROESSE)
+    schritte = [[] for _ in range(len(RINGE) * SCHRITTE)]
     for y in range(GROESSE):
         for x in range(GROESSE):
             dx, dy = x - c, y - c
@@ -25,7 +30,13 @@ def main():
             for k, (ri, ra) in enumerate(RINGE):
                 if ri <= r <= ra:
                     s = min(SCHRITTE - 1, int(anteil * SCHRITTE))
-                    out[y * GROESSE + x] = 1 + k * SCHRITTE + s
+                    schritte[k * SCHRITTE + s].append(y * GROESSE + x)
+    starts, pixel = [], []
+    for liste in schritte:
+        starts.append(len(pixel))
+        pixel += liste
+    starts.append(len(pixel))
+    out = struct.pack("<%dH" % len(starts), *starts) + struct.pack("<%dH" % len(pixel), *pixel)
     ziel = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "firmware", "ring.bin")
     open(ziel, "wb").write(out)
     print(ziel, len(out), "Bytes")

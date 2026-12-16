@@ -9,11 +9,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 TEXT = "".join(chr(c) for c in range(32, 127)) + "äöüÄÖÜß°"
 ZAHL = " 0123456789%-."
 medium, semibold = sys.argv[1], sys.argv[2]
-FONTS = [  # Name, Datei, Pixelgröße, Zeichen
-    ("rund_klein", medium, 18, TEXT),
-    ("rund_menue", medium, 24, TEXT),
-    ("rund_gross", semibold, 34, TEXT),
-    ("rund_zahl", semibold, 64, ZAHL),
+FONTS = [  # Name, Datei, Pixelgröße, Zeichen, eng
+    ("rund_klein", medium, 18, TEXT, False),
+    ("rund_menue", medium, 24, TEXT, False),
+    ("rund_gross", semibold, 34, TEXT, False),
+    # eng: Ober-/Unterlänge nur so groß wie die Zeichen selbst. bitmap_label macht seinen Kasten so
+    # hoch wie die Schrift – mit eng ist das Bild der großen Prozentzahl ~40 % kleiner und muss bei
+    # jedem Faderschritt entsprechend weniger übertragen werden.
+    ("rund_zahl", semibold, 64, ZAHL, True),
 ]
 
 
@@ -47,7 +50,7 @@ def punkte_trennen(img, f, basis, x0, y0):
             img.putpixel((x, y), 1)
 
 
-def bdf(name, path, size, chars):
+def bdf(name, path, size, chars, eng=False):
     f = ImageFont.truetype(path, size)
     ascent, descent = f.getmetrics()
     glyphs = []
@@ -73,6 +76,9 @@ def bdf(name, path, size, chars):
             w, h, x0, rows = 1, 1, 0, ["00"]
             y1 = ascent
         glyphs.append((ord(ch), adv, w, h, x0, ascent - y1, rows))
+    if eng:
+        ascent = max(g[5] + g[3] for g in glyphs)
+        descent = max(0, -min(g[5] for g in glyphs))
     out = ["STARTFONT 2.1", "FONT -MakerDash-%s-%d" % (name, size), "SIZE %d 75 75" % size,
            "FONTBOUNDINGBOX %d %d 0 %d" % (max(g[1] for g in glyphs), ascent + descent, -descent),
            "STARTPROPERTIES 3", "FONT_ASCENT %d" % ascent, "FONT_DESCENT %d" % descent,
@@ -86,5 +92,5 @@ def bdf(name, path, size, chars):
     print(p, len(glyphs), "Zeichen,", os.path.getsize(p) // 1024, "KB, Ascent", ascent)
 
 
-for n, p, s, c in FONTS:
-    bdf(n, p, s, c)
+for n, p, s, c, e in FONTS:
+    bdf(n, p, s, c, e)

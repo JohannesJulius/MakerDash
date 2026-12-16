@@ -169,7 +169,7 @@ sys.modules["fourwire"] = fw
 gcm = types.ModuleType("adafruit_gc9a01a")
 class GC9A01A:
     def __init__(self, bus, width=240, height=240, rotation=0, backlight_pin=None):
-        self.root_group = None; self.brightness = 1.0; self.awake = True; self.bus = bus
+        self.root_group = None; self.brightness = 1.0; self.awake = True; self.bus = bus; self.auto_refresh = True
         self.rotation, self.backlight_pin = rotation, backlight_pin; DISPLAY["d"] = self
 gcm.GC9A01A = GC9A01A; sys.modules["adafruit_gc9a01a"] = gcm
 
