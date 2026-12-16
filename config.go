@@ -39,6 +39,16 @@ type Hardware struct {
 	EncReverse bool   `json:"encReverse"`
 	SDA        string `json:"sda"`
 	SCL        string `json:"scl"`
+
+	// Display: "auto" (Firmware erkennt es), "oled" (0,96" SSD1306 über I²C) oder "rund" (1,28" GC9A01A über SPI)
+	Display     string `json:"display"`
+	TftSCK      string `json:"tftSck"`
+	TftMOSI     string `json:"tftMosi"`
+	TftCS       string `json:"tftCs"`
+	TftDC       string `json:"tftDc"`
+	TftRST      string `json:"tftRst"`
+	TftBL       string `json:"tftBl"` // "-" = kein Hintergrundlicht-Pin
+	TftRotation int    `json:"tftRotation"`
 }
 
 // Display sind die Anzeige-Einstellungen am Dashboard.
@@ -96,7 +106,20 @@ func defaultHardware() Hardware {
 		Fader1: "GP28", Fader2: "GP27", Fader3: "GP26", Invert: "000",
 		EncA: "GP10", EncB: "GP11", EncSW: "GP12", EncDivisor: 4,
 		SDA: "GP4", SCL: "GP5",
+		Display: "auto", TftSCK: "GP18", TftMOSI: "GP19", TftCS: "GP17", TftDC: "GP16", TftRST: "GP20", TftBL: "GP21",
 	}
+}
+
+// SPI-Pins des RP2350 (SPI0 / SPI1): Takt und Daten müssen zum selben SPI gehören.
+var spiSCK = map[string]int{"GP2": 0, "GP6": 0, "GP18": 0, "GP22": 0, "GP10": 1, "GP14": 1}
+var spiMOSI = map[string]int{"GP3": 0, "GP7": 0, "GP19": 0, "GP11": 1, "GP15": 1}
+
+func keys(m map[string]int) []string {
+	var k []string
+	for p := range m {
+		k = append(k, p)
+	}
+	return k
 }
 
 func defaultDisplay() Display {
@@ -210,6 +233,21 @@ func sanitizeHardware(h Hardware) Hardware {
 	fix(&h.EncSW, d.EncSW, pins)
 	fix(&h.SDA, d.SDA, pins)
 	fix(&h.SCL, d.SCL, pins)
+	if h.Display != "oled" && h.Display != "rund" {
+		h.Display = "auto"
+	}
+	fix(&h.TftSCK, d.TftSCK, keys(spiSCK))
+	fix(&h.TftMOSI, d.TftMOSI, keys(spiMOSI))
+	if spiSCK[h.TftSCK] != spiMOSI[h.TftMOSI] {
+		h.TftSCK, h.TftMOSI = d.TftSCK, d.TftMOSI
+	}
+	fix(&h.TftCS, d.TftCS, pins)
+	fix(&h.TftDC, d.TftDC, pins)
+	fix(&h.TftRST, d.TftRST, pins)
+	if h.TftBL != "-" {
+		fix(&h.TftBL, d.TftBL, pins)
+	}
+	h.TftRotation = ((h.TftRotation % 360) + 360) % 360 / 90 * 90
 	if h.EncDivisor != 1 && h.EncDivisor != 2 && h.EncDivisor != 4 {
 		h.EncDivisor = 4
 	}
@@ -226,11 +264,22 @@ func sanitizeHardware(h Hardware) Hardware {
 // validateHardware prüft auf doppelt belegte Pins.
 func validateHardware(h Hardware) error {
 	used := map[string]string{}
-	for name, p := range map[string]string{
+	list := map[string]string{
 		"Fader 1": h.Fader1, "Fader 2": h.Fader2, "Fader 3": h.Fader3,
 		"Encoder A": h.EncA, "Encoder B": h.EncB, "Encoder-Taster": h.EncSW,
-		"Display SDA": h.SDA, "Display SCL": h.SCL,
-	} {
+	}
+	// "auto" prüft beide Displays: die Firmware probiert erst das OLED, dann das runde Display
+	if h.Display != "rund" {
+		list["Display SDA"], list["Display SCL"] = h.SDA, h.SCL
+	}
+	if h.Display != "oled" {
+		list["Rund-Display SCL"], list["Rund-Display SDA"] = h.TftSCK, h.TftMOSI
+		list["Rund-Display CS"], list["Rund-Display DC"], list["Rund-Display RST"] = h.TftCS, h.TftDC, h.TftRST
+		if h.TftBL != "-" {
+			list["Rund-Display BL"] = h.TftBL
+		}
+	}
+	for name, p := range list {
 		if other, ok := used[p]; ok {
 			a, b := other, name
 			if a > b {
@@ -263,6 +312,14 @@ func settingsToml(h Hardware, d Display) string {
 		fmt.Sprintf("DASH_ENC_REVERSE = %d", b(h.EncReverse)),
 		fmt.Sprintf("DASH_SDA = %q", h.SDA),
 		fmt.Sprintf("DASH_SCL = %q", h.SCL),
+		fmt.Sprintf("DASH_DISPLAY = %q", h.Display),
+		fmt.Sprintf("DASH_TFT_SCK = %q", h.TftSCK),
+		fmt.Sprintf("DASH_TFT_MOSI = %q", h.TftMOSI),
+		fmt.Sprintf("DASH_TFT_CS = %q", h.TftCS),
+		fmt.Sprintf("DASH_TFT_DC = %q", h.TftDC),
+		fmt.Sprintf("DASH_TFT_RST = %q", h.TftRST),
+		fmt.Sprintf("DASH_TFT_BL = %q", h.TftBL),
+		fmt.Sprintf("DASH_TFT_ROTATION = %d", h.TftRotation),
 		fmt.Sprintf("DASH_BRIGHTNESS = %d", d.Brightness),
 		fmt.Sprintf("DASH_SAVER = %d", d.Saver),
 		fmt.Sprintf("DASH_OVERLAY = %d", b(d.Overlay)),

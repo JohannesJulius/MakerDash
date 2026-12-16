@@ -3,6 +3,8 @@
 #   Sinuston -> "Mikrofon (Test USB)" -> MakerDash-Mixer -> "CABLE Input" -> Aufnahme -> Auswertung
 # Braucht: wine, pulseaudio, sox, python3.   Aufruf: [BOOST=300] tools/mixtest/run.sh [Sekunden]
 set -e
+# Wine stürzt ab ("free(): invalid pointer"), wenn TMPDIR auf einen eigenen Ordner zeigt
+unset TMPDIR
 cd "$(dirname "$0")/../.."
 SECS=${1:-12}
 export WINEDEBUG=-all

@@ -185,3 +185,59 @@ func TestRealUpdate(t *testing.T) {
 	}
 	time.Sleep(20 * time.Second) // Installer arbeiten lassen
 }
+
+func TestRoundDisplayHardware(t *testing.T) {
+	// alte Konfiguration ohne Display-Angaben: automatische Erkennung mit Standard-Pins
+	h := sanitizeHardware(Hardware{})
+	if h.Display != "auto" || h.TftSCK != "GP18" || h.TftMOSI != "GP19" || h.TftCS != "GP17" ||
+		h.TftDC != "GP16" || h.TftRST != "GP20" || h.TftBL != "GP21" || h.TftRotation != 0 {
+		t.Fatalf("Standard: %+v", h)
+	}
+	if err := validateHardware(h); err != nil {
+		t.Fatalf("Standard-Belegung meldet Fehler: %v", err)
+	}
+	// Takt und Daten auf verschiedenen SPI-Bussen -> zurück auf Standard
+	h2 := sanitizeHardware(Hardware{Display: "rund", TftSCK: "GP10", TftMOSI: "GP19", TftBL: "-", TftRotation: -90})
+	if h2.TftSCK != "GP18" || h2.TftMOSI != "GP19" || h2.TftBL != "-" || h2.TftRotation != 270 {
+		t.Fatalf("SPI-Prüfung: %+v", h2)
+	}
+	h3 := sanitizeHardware(Hardware{Display: "rund", TftSCK: "GP10", TftMOSI: "GP11", TftRotation: 100})
+	if h3.TftSCK != "GP10" || h3.TftMOSI != "GP11" || h3.TftRotation != 90 {
+		t.Fatalf("SPI1: %+v", h3)
+	}
+	// Doppelbelegung mit dem runden Display wird nur geprüft, wenn es in Frage kommt
+	h4 := defaultHardware()
+	h4.EncA = "GP18"
+	if err := validateHardware(h4); err == nil || !strings.Contains(err.Error(), "GP18") {
+		t.Fatalf("Konflikt mit SPI nicht erkannt: %v", err)
+	}
+	h4.Display = "oled"
+	if err := validateHardware(h4); err != nil {
+		t.Fatalf("nur OLED: %v", err)
+	}
+	h4.Display, h4.EncA, h4.SDA = "rund", "GP10", "GP10"
+	if err := validateHardware(h4); err != nil {
+		t.Fatalf("nur rund – SDA egal: %v", err)
+	}
+	toml := settingsToml(defaultHardware(), defaultDisplay())
+	for _, want := range []string{`DASH_DISPLAY = "auto"`, `DASH_TFT_SCK = "GP18"`, `DASH_TFT_BL = "GP21"`, `DASH_TFT_ROTATION = 0`} {
+		if !strings.Contains(toml, want) {
+			t.Errorf("settings.toml ohne %s", want)
+		}
+	}
+}
+
+func TestPongDisplay(t *testing.T) {
+	r, ok := parsePong("PONG\tDASH\t2\t2.6.0\t1\trund\t")
+	if !ok || r.Display != "rund" || r.DispErr != "" || r.Version != "2.6.0" {
+		t.Fatalf("%+v", r)
+	}
+	r, _ = parsePong("PONG\tDASH\t2\t2.6.0\t1\tkeins\trund: SPI pins in use")
+	if r.Display != "keins" || r.DispErr != "rund: SPI pins in use" {
+		t.Fatalf("%+v", r)
+	}
+	r, _ = parsePong("PONG\tDASH\t2\t2.5.0\t1") // ältere Firmware
+	if r.Display != "" {
+		t.Fatalf("%+v", r)
+	}
+}

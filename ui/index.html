@@ -400,7 +400,7 @@ kbd{background:var(--raised);border:1px solid var(--line2);border-radius:4px;pad
       <div class="head"><div><h1>Dashboard</h1><p>Anzeige, Verdrahtung und Firmware deines Geräts.</p></div></div>
       <div class="card">
         <h3>Anzeige</h3><p class="sub">Änderungen gelten sofort.</p>
-        <div class="row"><div class="lbl"><b>Helligkeit</b><small>Helligkeit des OLED-Displays</small></div><span class="muted num" id="brV" style="width:48px;text-align:right"></span><input type="range" id="br" min="5" max="100" step="5" aria-label="Helligkeit"></div>
+        <div class="row"><div class="lbl"><b>Helligkeit</b><small>Helligkeit des Displays am Dashboard</small></div><span class="muted num" id="brV" style="width:48px;text-align:right"></span><input type="range" id="br" min="5" max="100" step="5" aria-label="Helligkeit"></div>
         <div class="row"><div class="lbl"><b>Bildschirmschoner</b><small>Zeigt ein gedimmtes, wanderndes Logo, wenn nichts passiert – das schützt vor Einbrennen.</small></div><div class="sel"><select id="saver"><option value="0">Aus</option><option value="60">Nach 1 Minute</option><option value="300">Nach 5 Minuten</option><option value="600">Nach 10 Minuten</option><option value="1800">Nach 30 Minuten</option><option value="3600">Nach 1 Stunde</option></select></div></div>
         <div class="row"><div class="lbl"><b>Lautstärke-Anzeige</b><small>Blendet beim Bewegen eines Faders kurz Name und Prozent ein.</small></div><label class="tg"><input type="checkbox" id="ov"><span></span></label></div>
         <div class="row"><div class="lbl"><b>Langer Druck auf den Drehgeber</b><small>Schaltet stumm und wieder ein. Das Display zeigt es oben rechts.</small></div><div class="sel"><select id="muteT"></select></div></div>
@@ -409,7 +409,11 @@ kbd{background:var(--raised);border:1px solid var(--line2);border-radius:4px;pad
 
       <div class="card mt">
         <h3>Verdrahtung</h3><p class="sub">An welchen Pins des Pico die Bauteile hängen. Beim Übernehmen startet das Dashboard neu.</p>
-        <div class="pins" id="pins"></div>
+        <div class="row" style="border-top:0;padding-top:0"><div class="lbl"><b>Display</b><small id="dispHint"></small></div>
+          <div class="seg" id="dispSeg"><button data-v="auto">Automatisch</button><button data-v="oled">OLED 0,96"</button><button data-v="rund">Rund 1,28"</button></div></div>
+        <div class="row" id="rotRow"><div class="lbl"><b>Rundes Display drehen</b><small>Falls das Bild schief steht, weil das Display gedreht eingebaut ist.</small></div>
+          <div class="seg" id="rotSeg"><button data-v="0">0°</button><button data-v="90">90°</button><button data-v="180">180°</button><button data-v="270">270°</button></div></div>
+        <div class="pins mt" id="pins"></div>
         <div class="grid g2 mt">
           <div>
             <div class="muted" style="font-size:12.5px;margin-bottom:8px">Encoder-Empfindlichkeit</div>
@@ -553,6 +557,9 @@ function toast(kind, text) {
 const PANEL = {w: 284, h: 507, faderX: [71, 141.8, 212.6], slotTop: 179, slotBot: 363.4, enc: [141.8, 428.6]};
 const SLOT_LEN = PANEL.slotBot - PANEL.slotTop;
 const knobY = v => PANEL.slotBot - 8 - (v / 1000) * (SLOT_LEN - 16);
+// Welches Panel: das gemeldete (ab Firmware 2.6), sonst die Einstellung unter Verdrahtung
+const RUND_R = [32.5, 28.5, 24.5];
+const panelArt = () => !S ? "oled" : (S.conn.connected && (S.conn.display === "oled" || S.conn.display === "rund")) ? S.conn.display : (S.config.hardware.display === "rund" ? "rund" : "oled");
 function deviceArt() {
   const on = S && S.conn.connected;
   const f3 = S ? S.f3 : "-";
@@ -579,14 +586,31 @@ function deviceArt() {
     <text x="${ox+2}" y="${oy+29.5}" fill="#fff" font-size="5.6" ${font}>${esc(trunc(out, mixOn ? 13 : 18))}</text>
     ${mixOn ? `<rect x="${ox+ow-14}" y="${oy+24.5}" width="12" height="6" fill="#fff"/><text x="${ox+ow-8}" y="${oy+29.3}" fill="#000" font-size="4.6" font-weight="700" text-anchor="middle" font-family="Consolas,monospace">MIX</text>` : ""}`
     : `<text x="${ox+ow/2}" y="${oy+oh/2+2}" fill="#4a4c52" font-size="5.5" text-anchor="middle" ${font}>${S && softMode() ? "nicht angeschlossen" : "startet …"}</text>`;
-  return `<svg class="devsvg ${S && softMode() ? "soft" : ""}" viewBox="-2 -2 288 511" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Dein Dashboard mit den aktuellen Fader-Stellungen">
-  <rect x="0" y="0" width="${PANEL.w}" height="${PANEL.h}" rx="14" fill="#202226" stroke="#3b3e45"/>
-  ${screw(35.5, 45.9, 7.5)}${screw(248.1, 45.9, 7.5)}${screw(35.5, 485.2, 7.5)}${screw(248.1, 485.2, 7.5)}
-  <rect x="100" y="70" width="83.6" height="76.4" rx="3" fill="#141517" stroke="#33353b"/>
+  // Rundes 1,28"-Display: drei Bögen wie auf dem echten Display, Mitte = Programm auf Fader 3
+  const rx = 141.8, ry = 108.2;
+  const ring = (i) => {
+    const r = RUND_R[i], C = 2 * Math.PI * r, f = LV[i] < 0 ? 0 : LV[i] / 1000;
+    const g = on ? "#e8a23a" : "#55585f";
+    return `<circle cx="${rx}" cy="${ry}" r="${r}" fill="none" stroke="#2a2c31" stroke-width="2.6" stroke-dasharray="${0.75 * C} ${C}" transform="rotate(135 ${rx} ${ry})"/>
+      <circle id="ra${i}" cx="${rx}" cy="${ry}" r="${r}" fill="none" stroke="${g}" stroke-width="2.6" stroke-dasharray="${f * 0.75 * C} ${C}" transform="rotate(135 ${rx} ${ry})"/>`;
+  };
+  const rundInhalt = on ? `<text x="${rx}" y="${ry - 8}" fill="#9a9890" font-size="4.2" text-anchor="middle" ${font}>Fader 3</text>
+    <text x="${rx}" y="${ry + 2}" fill="#ecebe6" font-size="8.2" font-weight="600" text-anchor="middle" ${font}>${esc(trunc(f3, 10))}</text>
+    <text x="${rx}" y="${ry + 10}" fill="#9a9890" font-size="4" text-anchor="middle" ${font}>${esc(trunc(out, 16))}</text>
+    ${mixOn ? `<rect x="${rx - 6.5}" y="${ry + 13}" width="13" height="5" rx="2.5" fill="#e8a23a"/><text x="${rx}" y="${ry + 16.9}" fill="#000" font-size="3.6" font-weight="700" text-anchor="middle" ${font}>MIX</text>` : ""}`
+    : `<text x="${rx}" y="${ry + 2}" fill="#4a4c52" font-size="5" text-anchor="middle" ${font}>${S && softMode() ? "nicht angeschlossen" : "startet …"}</text>`;
+  const anzeige = panelArt() === "rund"
+    ? `<circle cx="${rx}" cy="${ry}" r="40" fill="#141517" stroke="#33353b"/><circle cx="${rx}" cy="${ry}" r="35" fill="#000" stroke="#3b3e45"/>
+       ${[0, 1, 2].map(ring).join("")}${rundInhalt}`
+    : `<rect x="100" y="70" width="83.6" height="76.4" rx="3" fill="#141517" stroke="#33353b"/>
   ${screw(110.7, 77, 2.6)}${screw(173, 77, 2.6)}${screw(110.7, 139.4, 2.6)}${screw(173, 139.4, 2.6)}
   <rect x="106.6" y="84.3" width="70.4" height="47.9" rx="1.5" fill="#08090a" stroke="#3b3e45"/>
   <rect x="${ox}" y="${oy}" width="${ow}" height="${oh}" fill="#000"/>
-  ${screen}
+  ${screen}`;
+  return `<svg class="devsvg ${S && softMode() ? "soft" : ""}" viewBox="-2 -2 288 511" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Dein Dashboard mit den aktuellen Fader-Stellungen">
+  <rect x="0" y="0" width="${PANEL.w}" height="${PANEL.h}" rx="14" fill="#202226" stroke="#3b3e45"/>
+  ${screw(35.5, 45.9, 7.5)}${screw(248.1, 45.9, 7.5)}${screw(35.5, 485.2, 7.5)}${screw(248.1, 485.2, 7.5)}
+  ${anzeige}
   ${[0,1,2].map(fader).join("")}
   <circle cx="${PANEL.enc[0]}" cy="${PANEL.enc[1]}" r="25" fill="#141517" stroke="#3b3e45"/>
   <circle cx="${PANEL.enc[0]}" cy="${PANEL.enc[1]}" r="19" fill="#2a2c31" stroke="#4a4d55"/>
@@ -601,6 +625,8 @@ function updateKnobs() {
     const g = document.getElementById("gl" + i); if (g) { g.setAttribute("y", ky); g.setAttribute("height", Math.max(0, PANEL.slotBot - 6 - ky)); }
     const p = document.getElementById("fp" + i); if (p) p.innerHTML = pct(LV[i], i) + (LV[i] < 0 ? "" : "<small>%</small>");
     const m = document.getElementById("fm" + i); if (m) m.style.width = meterW(LV[i] < 0 ? 0 : LV[i] / 10) + "%";
+    const a = document.getElementById("ra" + i);
+    if (a) { const C = 2 * Math.PI * RUND_R[i]; a.setAttribute("stroke-dasharray", `${(LV[i] < 0 ? 0 : LV[i] / 1000) * 0.75 * C} ${C}`); }
     const r = document.getElementById("fr" + i);
     if (r) { r.disabled = LV[i] < 0; if (document.activeElement !== r) r.value = LV[i] < 0 ? 0 : LV[i]; r.style.setProperty("--p", (r.value / 10) + "%"); }
     const b = document.getElementById("fb" + i); if (b) b.style.width = (LV[i] < 0 ? 0 : LV[i] / 10) + "%";
@@ -663,6 +689,7 @@ function renderOverview() {
   if (!c.connected && newPico) act = `<div class="warnbox">${ICON.chip}<div>Neuer Pico gefunden. <button class="link" data-act="wiz">Jetzt einrichten</button></div></div>`;
   else if (S.firmware.state === "outdated") act = `<div class="warnbox">${ICON.down}<div>Für dein Dashboard gibt es Firmware ${esc(S.firmware.bundled)}. <button class="link" data-act="fw">Firmware aktualisieren</button></div></div>`;
   else if (S.firmware.state === "error") act = `<div class="errbox">${ICON.alert}<div>${esc(S.firmware.message)}</div></div>`;
+  else if (c.connected && c.display === "keins") act = `<div class="warnbox">${ICON.alert}<div>Das Dashboard läuft, aber das Display startet nicht${c.dispErr ? ` (${esc(c.dispErr)})` : ""}. Prüfe die Verdrahtung und die Pins unter Dashboard.<button class="link" data-go="device">Verdrahtung öffnen</button></div></div>`;
   patch($("#heroAct"), act);
 
   const rows = [0, 1, 2].map(i => {
@@ -960,11 +987,20 @@ function renderBluetooth() {
 $("#btList").addEventListener("click", e => { const b = e.target.closest("[data-bt]"); if (b) { b.disabled = true; send("btConnect", {key: b.dataset.bt, on: b.dataset.on === "1"}); } });
 
 // ---------- Dashboard ----------
-const PIN_FIELDS = [["fader1", "Fader 1", "adc"], ["fader2", "Fader 2", "adc"], ["fader3", "Fader 3", "adc"], ["encSW", "Encoder-Taster"],
-                    ["encA", "Encoder A (CLK)"], ["encB", "Encoder B (DT)"], ["sda", "Display SDA"], ["scl", "Display SCL"]];
+const BASE_PINS = [["fader1", "Fader 1", "adc"], ["fader2", "Fader 2", "adc"], ["fader3", "Fader 3", "adc"], ["encSW", "Encoder-Taster"],
+                   ["encA", "Encoder A (CLK)"], ["encB", "Encoder B (DT)"]];
+const OLED_PINS = [["sda", "OLED SDA"], ["scl", "OLED SCL"]];
+// Beim runden Display heißen Takt/Daten auf dem Modul oft "SCL"/"SDA" – es ist trotzdem SPI
+const RUND_PINS = [["tftSck", "Rund: SCL / SCK", "sck"], ["tftMosi", "Rund: SDA / MOSI", "mosi"], ["tftCs", "Rund: CS"], ["tftDc", "Rund: DC"],
+                   ["tftRst", "Rund: RST"], ["tftBl", "Rund: BLK (Licht)", "bl"]];
+const SPI_SCK = {GP2: 0, GP6: 0, GP18: 0, GP22: 0, GP10: 1, GP14: 1}, SPI_MOSI = {GP3: 0, GP7: 0, GP19: 0, GP11: 1, GP15: 1};
+const HW_DEFAULT = {fader1: "GP28", fader2: "GP27", fader3: "GP26", invert: "000", encA: "GP10", encB: "GP11", encSW: "GP12", encDivisor: 4, encReverse: false, sda: "GP4", scl: "GP5",
+                    display: "auto", tftSck: "GP18", tftMosi: "GP19", tftCs: "GP17", tftDc: "GP16", tftRst: "GP20", tftBl: "GP21", tftRotation: 0};
+const pinFields = h => [...BASE_PINS, ...(h.display !== "rund" ? OLED_PINS : []), ...(h.display !== "oled" ? RUND_PINS : [])];
 function hwDupes(h) {
   const seen = {}, bad = new Set();
-  for (const [k] of PIN_FIELDS) { if (seen[h[k]]) { bad.add(k); bad.add(seen[h[k]]); } else seen[h[k]] = k; }
+  for (const [k] of pinFields(h)) { const p = h[k]; if (!p || p === "-") continue; if (seen[p]) { bad.add(k); bad.add(seen[p]); } else seen[p] = k; }
+  if (h.display !== "oled" && SPI_SCK[h.tftSck] !== SPI_MOSI[h.tftMosi]) { bad.add("tftSck"); bad.add("tftMosi"); }
   return bad;
 }
 function renderDeviceSettings() {
@@ -982,8 +1018,15 @@ function renderDeviceSettings() {
 
   if (!hwDraft) hwDraft = JSON.parse(JSON.stringify(S.config.hardware));
   const h = hwDraft, bad = hwDupes(h);
-  patch($("#pins"), PIN_FIELDS.map(([k, t, kind]) => {
-    const opts = (kind === "adc" ? ["GP26", "GP27", "GP28"] : S.pins).map(p => [p, p]);
+  $$("#dispSeg button").forEach(b => b.classList.toggle("on", b.dataset.v === (h.display || "auto")));
+  $("#dispHint").textContent = h.display === "auto" ? "Die Firmware sucht beim Start erst das OLED, sonst nimmt sie das runde Display."
+    : h.display === "rund" ? "Rundes 1,28\"-Display (GC9A01A) über SPI." : "0,96\"-OLED (SSD1306) über I²C.";
+  $("#rotRow").hidden = h.display === "oled";
+  $$("#rotSeg button").forEach(b => b.classList.toggle("on", +b.dataset.v === (h.tftRotation || 0)));
+  patch($("#pins"), pinFields(h).map(([k, t, kind]) => {
+    const list = kind === "adc" ? ["GP26", "GP27", "GP28"] : kind === "sck" ? Object.keys(SPI_SCK) : kind === "mosi" ? Object.keys(SPI_MOSI) : S.pins;
+    const opts = list.map(p => [p, p]);
+    if (kind === "bl") opts.unshift(["-", "nicht angeschlossen"]);
     return `<div class="pin"><label>${t}</label><div class="sel ${bad.has(k) ? "bad" : ""}"><select data-pin="${k}">${selectHTML(opts, h[k])}</select></div></div>`;
   }).join(""));
   $$("#encDiv button").forEach(b => b.classList.toggle("on", +b.dataset.v === h.encDivisor));
@@ -992,7 +1035,8 @@ function renderDeviceSettings() {
   const dirty = JSON.stringify(h) !== JSON.stringify(S.config.hardware);
   $("#hwApply").disabled = !dirty || bad.size > 0;
   $("#hwHint").textContent = dirty ? "Nicht übernommene Änderungen" : "";
-  patch($("#pinErr"), bad.size ? `<div class="errbox">${ICON.alert}<div>Ein Pin ist doppelt belegt – bitte korrigieren.</div></div>` : "");
+  const spiBad = h.display !== "oled" && SPI_SCK[h.tftSck] !== SPI_MOSI[h.tftMosi];
+  patch($("#pinErr"), bad.size ? `<div class="errbox">${ICON.alert}<div>${spiBad ? "SCL/SCK und SDA/MOSI des runden Displays müssen zum selben SPI gehören (z. B. GP18 und GP19)." : "Ein Pin ist doppelt belegt – bitte korrigieren."}</div></div>` : "");
 
   const f = S.firmware, c = S.conn;
   let fw = `<div class="row"><div class="lbl"><b>Installiert</b><small>${c.connected ? "Version " + esc(c.firmware) : "Dashboard nicht verbunden"}</small></div>`;
@@ -1019,7 +1063,9 @@ $("#invs").addEventListener("change", e => {
 });
 $("#encDiv").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { hwDraft.encDivisor = +b.dataset.v; renderDeviceSettings(); } });
 $("#hwApply").addEventListener("click", () => { send("setHardware", {hardware: hwDraft}); });
-$("#hwReset").addEventListener("click", () => { hwDraft = {fader1: "GP28", fader2: "GP27", fader3: "GP26", invert: "000", encA: "GP10", encB: "GP11", encSW: "GP12", encDivisor: 4, encReverse: false, sda: "GP4", scl: "GP5"}; $("#pins")._html = null; $("#invs")._html = null; renderDeviceSettings(); });
+$("#hwReset").addEventListener("click", () => { hwDraft = {...HW_DEFAULT, display: hwDraft.display}; $("#pins")._html = null; $("#invs")._html = null; renderDeviceSettings(); });
+$("#dispSeg").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { hwDraft.display = b.dataset.v; $("#pins")._html = null; renderDeviceSettings(); } });
+$("#rotSeg").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { hwDraft.tftRotation = +b.dataset.v; renderDeviceSettings(); } });
 $("#autoFw").addEventListener("change", e => send("setAutoFirmware", {on: e.target.checked}));
 
 // ---------- Updates ----------
@@ -1170,7 +1216,7 @@ send("ready");
 if (!hasBridge) {
   const demo = {
     app: {version: "2.3.0", debug: true},
-    conn: {connected: true, port: "COM7", firmware: "2.3.0", proto: 2},
+    conn: {connected: true, port: "COM7", firmware: "2.6.0", proto: 2, display: "oled", dispErr: ""},
     firmware: {state: "ok", progress: 0, message: "", bundled: "2.3.0"},
     setup: {state: "idle", progress: 0, message: ""},
     drives: {circuitpy: "E:\\", bootsel: "", board: ""}, cpVersion: "10.3.1",
@@ -1183,7 +1229,8 @@ if (!hasBridge) {
     outputs: [{key: "o1", name: "Lautsprecher", full: "Lautsprecher (Realtek(R) Audio)", alias: "Boxen", hidden: false, active: true, isDefault: true},
               {key: "o2", name: "Headset", full: "Headset (Arctis Nova 7)", alias: "", hidden: false, active: true}, {key: "o3", name: "LG ULTRAGEAR", full: "LG ULTRAGEAR (NVIDIA High Definition Audio)", alias: "", hidden: true, active: true}],
     inputs: [{key: "i1", name: "Mikrofon", full: "Mikrofon (Shure MV7)", alias: "MV7", hidden: false, active: true, isDefault: true}, {key: "i2", name: "Headset-Mikrofon", full: "Headset-Mikrofon (Arctis Nova 7)", alias: "", hidden: false, active: true}],
-    config: {fader1: "master", fader2: "boost", hardware: {fader1: "GP28", fader2: "GP27", fader3: "GP26", invert: "000", encA: "GP10", encB: "GP11", encSW: "GP12", encDivisor: 4, encReverse: false, sda: "GP4", scl: "GP5"},
+    config: {fader1: "master", fader2: "boost", hardware: {fader1: "GP28", fader2: "GP27", fader3: "GP26", invert: "000", encA: "GP10", encB: "GP11", encSW: "GP12", encDivisor: 4, encReverse: false, sda: "GP4", scl: "GP5",
+      display: "auto", tftSck: "GP18", tftMosi: "GP19", tftCs: "GP17", tftDc: "GP16", tftRst: "GP20", tftBl: "GP21", tftRotation: 0},
              display: {brightness: 80, saver: 300, overlay: true, animation: true}, autostart: true, autoUpdate: true, autoFirmware: true, port: "", setupDone: true, updateRepo: ""},
     mix: {enabled: true, source: "spotify.exe", sourceLabel: "Spotify", appVol: 70, micVol: 135, boostMax: 300, boostFader: true, micId: "", micName: "Mikrofon (Shure MV7)",
           mics: [{key: "i1", name: "Mikrofon", full: "Mikrofon (Shure MV7)"}, {key: "i2", name: "Headset-Mikrofon", full: "Headset-Mikrofon (Arctis Nova 7)"}],

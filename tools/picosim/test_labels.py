@@ -10,9 +10,11 @@ from adafruit_bitmap_font import bitmap_font
 from adafruit_display_text import label, bitmap_label
 FONT_MENU = bitmap_font.load_font("firmware/fonts/menu.bdf"); FONT_GROSS = bitmap_font.load_font("firmware/fonts/big.bdf")
 WEISS = 0xFFFFFF
-src = open("firmware/code.py", encoding="utf-8").read()
-block = src[src.index("KORREKTUR = "):src.index("# --- Startbild ---")]
-exec(block)
+sys.path.insert(0, "firmware")
+from schrift import korrektur, text, platzieren, schrift_setzen
+src = open("firmware/anzeige_oled.py", encoding="utf-8").read()
+korrektur(FONT_MENU, 9, 8)
+korrektur(FONT_GROSS, 13, 9)
 def raster(g, ox=0, oy=0, out=None):
     out = set() if out is None else out
     ox += g.x; oy += g.y
