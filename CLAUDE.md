@@ -10,7 +10,7 @@ und 0,96"-OLED (SSD1306) steuert Windows-Lautstärken. Sprache mit dem Nutzer: *
   Updater über GitHub Releases (`updater.go`).
 - `ui/index.html` – komplette Oberfläche (dunkles Design), Brücke: `window.__app.state/levels/toast/go`,
   Befehle per `chrome.webview.postMessage(JSON)`, Verarbeitung in `bridge.go`.
-- `firmware/` – Pico-Firmware (wird per `go:embed` in die App eingebettet und von ihr aufs CIRCUITPY-
+- `firmware/` – Pico-Firmware für OLED oder rundes TFT (wird per `go:embed` in die App eingebettet und von ihr aufs CIRCUITPY-
   Laufwerk geschrieben). `FW_VERSION` in `firmware/code.py` erhöhen, wenn sich die Firmware ändert.
   Pins/Anzeige kommen aus `settings.toml`, das die App schreibt.
 - Protokoll Pico <-> PC: Kommentar oben in `core.go`.
@@ -35,7 +35,7 @@ nachfragen, ob veröffentlicht werden soll; danach kurz sagen, was ungetestet is
 ## Bauen & Testen (Linux)
 ```bash
 GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui -X main.AppVersion=0.0.0-dev" -o dist/MakerDash.exe .
-GOOS=windows go test -c -o dist/apptest.exe . && wine dist/apptest.exe -test.v   # Tests unter Wine
+GOOS=windows go test -c -o dist/apptest.exe . && env -u TMPDIR wine dist/apptest.exe -test.v   # Tests unter Wine
 cd tools/uitest && python3 shots.py        # UI-Screenshots mit Playwright (Demo-Daten ohne Bridge)
 cd tools/uitest && python3 drag.py         # Fader am Gerätebild ziehen, misst Abstand Maus/Kappe
 cd tools/picosim && python3 test_v2.py     # Firmware in simulierter CircuitPython-Umgebung, rendert OLED
@@ -43,6 +43,7 @@ python3 tools/picosim/test_labels.py       # Textpositionen mit echten Adafruit-
 cd tools/picosim && python3 test_v23.py    # Menüs „Mikro-Mix“ und „Bluetooth“ (Firmware 2.3)
 cd tools/picosim && python3 test_v24.py    # Mikro-Boost-Anzeige (SCALE, Firmware 2.4)
 cd tools/picosim && python3 test_v25.py    # Bluetooth-Menü mit allen Geräten (Firmware 2.5)
+cd tools/picosim && python3 test_rund.py   # rundes 1,28"-Display (Farbe, echte Bibliotheken)
 tools/mixtest/run.sh 20                    # Mixer unter Wine + PulseAudio: Sinus -> Test-Mikrofon -> Kabel, wertet Aussetzer aus
 tools/picosim/e2e_mix.sh                   # simulierte Firmware bedient das Mix-Menü der echten .exe unter Wine
 ```
@@ -52,7 +53,7 @@ Wine kann WebView2, Audio-Sitzungen und das Umschalten des Standardgeräts (IPol
 nachbilden – das muss auf echtem Windows geprüft werden. `tools/picosim/e2e_fw.py` verbindet die
 simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
 
-## Stand (28.11.2026)
+## Stand (16.12.2026)
 - 2.0.0: Fenster blieb auf echtem Windows schwarz (WebView2 in verstecktes Fenster eingebettet).
 - 2.0.1: Fenster wird vor dem Einbetten angezeigt, `Show()` + `Resize()` danach, Log-Diagnose,
   Ausweichweg über Datei. **Auf echtem Windows bestätigt: App läuft (30.09.2026).**
@@ -102,6 +103,20 @@ simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
   Firmware 2.5.0 (`test_v25.py`). **Wine 9.0 im neuen Container stürzt bei jedem Aufruf ab
   („free(): invalid pointer“, auch mit Vorversion) – Wine-Tests liefen für 2.6.0 nicht.**
   BLE-Knoten und Verbunden-Eigenschaft sind auf echtem Windows ungeprüft.
+- 2.7.0 (16.12.2026): Firmware 2.6.0 mit zwei Displays. `code.py` enthält nur noch Logik; Anzeige in
+  `anzeige_oled.py` (unverändert, pixelgleich geprüft), `anzeige_rund.py` (GC9A01A 240×240 über
+  `fourwire`, Bögen = `ring.bin` aus `tools/mkring.py`, eingefärbt nur per Palette; Schriften
+  `fonts/rund_*.bdf` aus Barlow via `tools/fonts/mkfont.py`, KORREKTUR-Werte dort gemessen) und
+  `anzeige_keins.py` (Display startet nicht -> ohne Anzeige weiter). Gemeinsam: `schrift.py`
+  (Text-Helfer, `schrift_setzen` leert vor Schriftwechsel), `einstellungen.py`. Erkennung:
+  `DASH_DISPLAY` auto -> I²C-Scan nach 0x3C (ohne Pull-ups schlägt `busio.I2C` fehl) sonst rund.
+  PONG hat jetzt `\t<display>\t<fehler>`. App: `Hardware.Display/Tft*` (BL "-" = keiner,
+  SPI-Paare in `spiSCK/spiMOSI`), Gerätebild rund. Johannes baut ein neues Panel mit rundem Display
+  (Anordnung noch offen – für das Gerätebild eine Skizze erbitten); das alte OLED-Panel bekommt ein
+  Freund. Test: `cd tools/picosim && python3 test_rund.py`; `SIM_DISPLAY=rund` auch für e2e_mix.sh.
+  **Rundes Display nicht auf echter Hardware geprüft** (Geschwindigkeit, Speicher, Farben/Inversion).
+- Wine im Container: stürzt mit gesetztem `TMPDIR` ab („free(): invalid pointer“) – `unset TMPDIR`
+  bzw. `env -u TMPDIR wine …` (in den Testskripten eingebaut).
 - `tools/picosim/sim.py` nutzt die echten Adafruit-Bibliotheken, wenn Blinka installiert ist
   (`pip install adafruit-blinka-displayio`) – dann sind die Bilder pixelgenau; `SIM_FAKE=1` erzwingt
   die alte Nachbildung. Wine ist per `apt-get install wine64` installierbar.

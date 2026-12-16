@@ -25,6 +25,13 @@ async def main():
         await pg.wait_for_timeout(300); await pg.screenshot(path="mix_setup.png")
         await pg.evaluate("window.__app.go('bluetooth')"); await pg.wait_for_timeout(300); await pg.screenshot(path="bluetooth_empty.png")
         await pg.evaluate("window.__app.state(window.__demo)")
+        # Panel mit rundem Display: Übersicht und Verdrahtung
+        await pg.evaluate("""()=>{const d=JSON.parse(JSON.stringify(window.__demo)); d.conn.display="rund"; d.config.hardware.display="rund"; window.__app.state(d); window.__app.go('overview')}""")
+        await pg.wait_for_timeout(300); await pg.screenshot(path="rund_overview.png")
+        await pg.evaluate("window.__app.go('device')"); await pg.wait_for_timeout(300); await pg.screenshot(path="rund_device.png", full_page=True)
+        await pg.evaluate("""()=>{const d=JSON.parse(JSON.stringify(window.__demo)); d.conn.display="keins"; d.conn.dispErr="rund: SCK in use"; window.__app.state(d); window.__app.go('overview')}""")
+        await pg.wait_for_timeout(300); await pg.screenshot(path="rund_fehler.png")
+        await pg.evaluate("window.__app.state(window.__demo)")
         # Software-Modus: kein Dashboard angeschlossen – Regler in der App und am Gerätebild
         msgs = []
         pg.on("console", lambda m: msgs.append(m.text) if "setFader" in m.text else None)

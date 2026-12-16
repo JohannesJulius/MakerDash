@@ -2,6 +2,8 @@
 # Ende-zu-Ende-Test des Mikro-Mix: simulierte Firmware <-> MakerDash.exe unter Wine.
 # Braucht: wine, socat, xvfb-run, pulseaudio, python3 (+ adafruit-blinka-displayio oder SIM_FAKE=1).
 set -e
+# Wine stürzt ab ("free(): invalid pointer"), wenn TMPDIR auf einen eigenen Ordner zeigt
+unset TMPDIR
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 export WINEDEBUG=-all XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/makerdash-xdg}

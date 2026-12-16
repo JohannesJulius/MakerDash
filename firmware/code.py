@@ -2,51 +2,27 @@
 #
 # Diese Datei wird von der App "MakerDash" installiert und aktualisiert.
 # Einstellungen (Pins usw.) stehen in settings.toml und werden in der App geändert.
+# Die Anzeige steckt in anzeige_oled.py (0,96"-OLED) bzw. anzeige_rund.py (1,28"-Rund-TFT);
+# welches Display angeschlossen ist, erkennt die Firmware beim Start selbst.
 
-FW_VERSION = "2.5.0"
+FW_VERSION = "2.6.0"
 PROTO = 2
 BOOT_MARKER = "DASHBOOT 2"
 
-import os
 import math
 import time
 import board
 import busio
-import displayio
-import i2cdisplaybus
-import terminalio
 import rotaryio
 import keypad
 import usb_cdc
 import supervisor
 import microcontroller
-import vectorio
 from analogio import AnalogIn
-import adafruit_displayio_ssd1306
-from adafruit_display_text import bitmap_label
-from adafruit_bitmap_font import bitmap_font
+from einstellungen import cfg_str, cfg_int, cfg_pin
 
 
 # ======================= Einstellungen (settings.toml) =======================
-
-def cfg_str(name, standard):
-    try:
-        v = os.getenv(name)
-    except Exception:
-        v = None
-    return standard if v is None else str(v)
-
-
-def cfg_int(name, standard):
-    try:
-        return int(cfg_str(name, str(standard)))
-    except ValueError:
-        return standard
-
-
-def cfg_pin(name, standard):
-    return getattr(board, cfg_str(name, standard), getattr(board, standard))
-
 
 PIN_FADER = (cfg_pin("DASH_FADER1", "GP28"),
              cfg_pin("DASH_FADER2", "GP27"),
@@ -57,9 +33,7 @@ PIN_ENC_B = cfg_pin("DASH_ENC_B", "GP11")
 PIN_ENC_SW = cfg_pin("DASH_ENC_SW", "GP12")
 ENC_DIVISOR = cfg_int("DASH_ENC_DIVISOR", 4)
 ENC_REVERSE = cfg_int("DASH_ENC_REVERSE", 0)
-PIN_SDA = cfg_pin("DASH_SDA", "GP4")
-PIN_SCL = cfg_pin("DASH_SCL", "GP5")
-I2C_FREQ = cfg_int("DASH_I2C_FREQ", 400000)      # SSD1306 schafft 400 kHz (Fast Mode)
+DISPLAY_ART = cfg_str("DASH_DISPLAY", "auto")      # auto, oled, rund
 ANIMATION = cfg_int("DASH_ANIMATION", 1)
 
 # Laufzeit-Einstellungen (werden von der App per CFG aktualisiert)
@@ -178,256 +152,56 @@ letzte_pos = encoder.position
 taster = keypad.Keys((PIN_ENC_SW,), value_when_pressed=False, pull=True)
 
 # ======================= Display =======================
-displayio.release_displays()
-i2c = busio.I2C(PIN_SCL, PIN_SDA, frequency=I2C_FREQ)
-bus = i2cdisplaybus.I2CDisplayBus(i2c, device_address=0x3C)
-display = adafruit_displayio_ssd1306.SSD1306(bus, width=128, height=64)
-
-WEISS = 0xFFFFFF
-SCHWARZ = 0x000000
-FONT_MENU = bitmap_font.load_font("/fonts/menu.bdf")
-FONT_GROSS = bitmap_font.load_font("/fonts/big.bdf")
-# BDF-Schriften laden Zeichen sonst erst bei Bedarf – jedes neue Zeichen durchsucht dann die
-# ganze Datei. Das machte das Menü träge; deshalb nach der Start-Animation alles vorladen.
-ZEICHEN = "".join(chr(c) for c in range(32, 127)) + "äöüÄÖÜß°"
-
-PAL_WEISS = displayio.Palette(1)
-PAL_WEISS[0] = WEISS
-PAL_SCHWARZ = displayio.Palette(1)
-PAL_SCHWARZ[0] = SCHWARZ
 
 
-def helligkeit_setzen(wert):
+def oled_gefunden():
+    """Hängt ein OLED am I²C-Bus? Ohne Modul fehlen die Pull-ups – dann schlägt schon das Öffnen fehl."""
     try:
-        display.brightness = max(0.02, min(1.0, wert))
+        i2c = busio.I2C(cfg_pin("DASH_SCL", "GP5"), cfg_pin("DASH_SDA", "GP4"))
+    except Exception:
+        return False
+    gefunden = False
+    try:
+        for _ in range(20):
+            if i2c.try_lock():
+                gefunden = any(a in (0x3C, 0x3D) for a in i2c.scan())
+                i2c.unlock()
+                break
+            time.sleep(0.01)
     except Exception:
         pass
+    i2c.deinit()
+    return gefunden
 
 
-helligkeit_setzen(helligkeit)
+def anzeige_laden():
+    art = DISPLAY_ART
+    if art not in ("oled", "rund", "keins"):
+        art = "oled" if oled_gefunden() else "rund"
+    try:
+        if art == "oled":
+            import anzeige_oled as modul
+        elif art == "rund":
+            import anzeige_rund as modul
+        else:
+            import anzeige_keins as modul
+        return modul, ""
+    except Exception as e:                       # falsch verdrahtet o. Ä.: ohne Display weiterlaufen
+        import anzeige_keins as modul
+        return modul, "%s: %s" % (art, e)
 
 
-def rechteck(w, h, x, y):
-    return vectorio.Rectangle(pixel_shader=PAL_WEISS, width=w, height=h, x=x, y=y)
-
-
-def icon(muster, x, y):
-    bmp = displayio.Bitmap(len(muster[0]), len(muster), 2)
-    for yy, zeile in enumerate(muster):
-        for xx, c in enumerate(zeile):
-            bmp[xx, yy] = 1 if c == "1" else 0
-    pal = displayio.Palette(2)
-    pal[0] = SCHWARZ
-    pal[1] = WEISS
-    pal.make_transparent(0)
-    return displayio.TileGrid(bmp, pixel_shader=pal, x=x, y=y)
-
-
-ICON_LAUTSPRECHER = ("000001000", "000011000", "011111010", "011111001",
-                     "011111001", "011111010", "000011000", "000001000")
-
-
-# bitmap_label zeichnet ein Bitmap pro Text statt einer Kachel pro Buchstabe – deutlich schneller.
-# Bei BDF-Schriften hält es aber die Schrifthöhe für die Oberlänge und zentriert auf einen vom Text
-# abhängigen Kasten: Texte rutschten 6–9 Pixel nach unten. Mit Anker oben (y = 0) liegt die Schrift
-# dagegen immer gleich; diese Tabelle rechnet darauf um, sodass alles wie mit label.Label sitzt.
-# Werte je Schrift: (Höhe der Großbuchstaben, Abstand Ankerpunkt -> Oberkante Großbuchstaben)
-KORREKTUR = {id(FONT_MENU): (9, 8), id(FONT_GROSS): (13, 9)}
-_anker_y = {}
-
-
-def _y_korrigiert(font, ay, y):
-    k = KORREKTUR.get(id(font))
-    if k is None:
-        return y
-    return y - int(ay * k[0]) - k[1]
-
-
-def text(font, t, anker, pos, farbe=WEISS):
-    ax, ay = anker
-    bdf = id(font) in KORREKTUR
-    lbl = bitmap_label.Label(font, text=t, color=farbe, anchor_point=(ax, 0) if bdf else anker,
-                             anchored_position=(pos[0], _y_korrigiert(font, ay, pos[1])))
-    _anker_y[id(lbl)] = (ay, pos[1])
-    return lbl
-
-
-def platzieren(lbl, x, y):
-    """Wie anchored_position = (x, y), aber mit der Korrektur für BDF-Schriften."""
-    ay = _anker_y[id(lbl)][0]
-    _anker_y[id(lbl)] = (ay, y)
-    lbl.anchored_position = (x, _y_korrigiert(lbl.font, ay, y))
-
-
-def schrift_setzen(lbl, font, t):
-    """Schrift und Text ändern; die Höhe wird für die neue Schrift neu berechnet."""
-    if lbl.font is not font:
-        lbl.font = font
-        ay, y = _anker_y[id(lbl)]
-        lbl.anchored_position = (lbl.anchored_position[0], _y_korrigiert(font, ay, y))
-    if lbl.text != t:
-        lbl.text = t
-
-
-# --- Startbild ---
-start = displayio.Group()
-lbl_titel = text(terminalio.FONT, "Fader 3", (0, 0), (0, 0))
-lbl_pc = text(terminalio.FONT, "", (1, 0), (127, 0))
-# Stumm-Anzeige oben rechts: schwarze Schrift auf weißem Feld
-mute_bg = rechteck(1, 11, 0, 0)
-mute_bg.hidden = True
-lbl_mute = text(terminalio.FONT, "", (1, 0), (125, 0), farbe=SCHWARZ)
-lbl_name = text(FONT_GROSS, "", (0, 0.5), (0, 27))
-ico_ausgabe = icon(ICON_LAUTSPRECHER, 0, 51)
-lbl_ausgabe = text(FONT_MENU, "", (0, 0.5), (12, 55))
-lbl_hinweis = text(terminalio.FONT, "", (0.5, 0.5), (64, 55))
-# Marke "MIX" unten rechts, solange ein Programm mit ins Mikrofon läuft (deckt lange Gerätenamen ab)
-mix_marke = displayio.Group()
-mix_marke.append(vectorio.Rectangle(pixel_shader=PAL_SCHWARZ, width=28, height=16, x=100, y=47))
-mix_marke.append(rechteck(24, 11, 104, 50))
-mix_marke.append(text(terminalio.FONT, "MIX", (0.5, 0), (116, 50), farbe=SCHWARZ))
-mix_marke.hidden = True
-for teil in (lbl_titel, lbl_pc, mute_bg, lbl_mute, lbl_name, rechteck(128, 1, 0, 44),
-             ico_ausgabe, lbl_ausgabe, mix_marke, lbl_hinweis):
-    start.append(teil)
-
-# --- Menü (4 Zeilen, markierte Zeile invertiert) ---
-ZEILEN = 4
-ZEILENHOEHE = 16
-menue = displayio.Group()
-balken = rechteck(128, ZEILENHOEHE, 0, 0)
-menue.append(balken)
-menue_labels = []
-menue_pfeile = []
-for i in range(ZEILEN):
-    mitte = i * ZEILENHOEHE + ZEILENHOEHE // 2
-    l = text(FONT_MENU, "", (0, 0.5), (3, mitte))
-    p = text(FONT_MENU, "", (1, 0.5), (126, mitte))
-    menue.append(l)
-    menue.append(p)
-    menue_labels.append(l)
-    menue_pfeile.append(p)
-
-# --- Lautstärke-Anzeige ---
-overlay = displayio.Group()
-ov_name = text(FONT_MENU, "", (0.5, 0.5), (64, 8))
-ov_wert = text(FONT_GROSS, "", (0.5, 0.5), (64, 30))
-ov_rahmen = displayio.Group()
-for r in (rechteck(120, 1, 4, 48), rechteck(120, 1, 4, 57), rechteck(1, 10, 4, 48),
-          rechteck(1, 10, 123, 48)):
-    ov_rahmen.append(r)
-ov_fuell = rechteck(1, 6, 6, 50)
-# Markierung bei 100 %, wenn ein Fader mehr als 100 % regelt (Mikro-Boost): kleine Kerben über und unter dem Balken
-ov_marke = displayio.Group()
-ov_marke.append(rechteck(1, 3, 0, 45))
-ov_marke.append(rechteck(1, 3, 0, 58))
-ov_marke.hidden = True
-for teil in (ov_name, ov_wert, ov_rahmen, ov_fuell, ov_marke):
-    overlay.append(teil)
-
-# --- Update-Bildschirm ---
-update_bild = displayio.Group()
-upd_titel = text(FONT_MENU, "Update", (0.5, 0.5), (64, 12))
-upd_text = text(terminalio.FONT, "Wird installiert ...", (0.5, 0.5), (64, 30))
-upd_fuell = rechteck(1, 6, 6, 50)
-for teil in (upd_titel, upd_text, rechteck(120, 1, 4, 48), rechteck(120, 1, 4, 57),
-             rechteck(1, 10, 4, 48), rechteck(1, 10, 123, 48), upd_fuell):
-    update_bild.append(teil)
-
-
-# --- Bildschirmschoner: MakerDash-Logo wandert langsam über das Display ---
-schoner = displayio.Group()
-sch_knoepfe = []
-for i in range(3):
-    schoner.append(rechteck(1, 15, 2 + i * 6, 1))
-    k = rechteck(5, 3, i * 6, 7)
-    schoner.append(k)
-    sch_knoepfe.append(k)
-schoner.append(text(FONT_MENU, "MakerDash", (0, 0.5), (19, 8)))
-SCH_W, SCH_H = 19 + 73, 17
-sch_x, sch_y = 10.0, 20.0
-sch_dx, sch_dy = 9.0, 5.0             # Pixel pro Sekunde
-sch_zeit = 0.0
-
-
-def schoner_schritt(t):
-    """Bewegt das Logo (ca. 20 Bilder/s) und lässt die Mini-Fader wippen."""
-    global sch_x, sch_y, sch_dx, sch_dy, sch_zeit
-    dt = t - sch_zeit
-    if dt < 0.05:
-        return
-    sch_zeit = t
-    dt = min(dt, 0.2)
-    sch_x += sch_dx * dt
-    sch_y += sch_dy * dt
-    if sch_x < 0 or sch_x > 128 - SCH_W:
-        sch_dx = -sch_dx
-        sch_x = max(0.0, min(128.0 - SCH_W, sch_x))
-    if sch_y < 0 or sch_y > 64 - SCH_H:
-        sch_dy = -sch_dy
-        sch_y = max(0.0, min(64.0 - SCH_H, sch_y))
-    schoner.x = int(sch_x)
-    schoner.y = int(sch_y)
-    for i, k in enumerate(sch_knoepfe):
-        k.y = int(7 + 6 * math.sin(t * 1.6 + i * 2.1))
-
-
-def start_animation():
-    """Kurzes Logo beim Einschalten: drei Fader schieben sich in Position."""
-    g = displayio.Group()
-    spuren_x = (12, 24, 36)
-    knoepfe = []
-    for x in spuren_x:
-        g.append(rechteck(1, 48, x, 8))
-        k = rechteck(9, 5, x - 4, 51)
-        g.append(k)
-        knoepfe.append(k)
-    t_gross = text(FONT_GROSS, "Maker", (0, 0.5), (128, 20))
-    t_klein = text(FONT_GROSS, "Dash", (0, 0.5), (128, 42))
-    t_ver = text(terminalio.FONT, "v" + FW_VERSION, (1, 1), (127, 64))
-    t_ver.hidden = True
-    for t in (t_gross, t_klein, t_ver):
-        g.append(t)
-    display.root_group = g
-    ziele = (0.25, 0.7, 0.45)
-    t0 = time.monotonic()
-    dauer = 1.6
-    while True:
-        t = time.monotonic() - t0
-        if t > dauer:
-            break
-        for i, k in enumerate(knoepfe):
-            p = max(0.0, min(1.0, (t - i * 0.12) / 0.7))
-            p = 1 - (1 - p) ** 3                      # sanft abbremsen
-            k.y = int(51 - p * ziele[i] * 43)
-        p = max(0.0, min(1.0, (t - 0.35) / 0.6))
-        p = 1 - (1 - p) ** 3
-        x = int(128 - p * (128 - 50))
-        platzieren(t_gross, x, 20)
-        p2 = max(0.0, min(1.0, (t - 0.5) / 0.6))
-        p2 = 1 - (1 - p2) ** 3
-        platzieren(t_klein, int(128 - p2 * (128 - 50)), 42)
-        t_ver.hidden = t < 1.0
-        time.sleep(0.015)
-    return time.monotonic()
-
-
-def schriften_vorladen():
-    for f in (FONT_MENU, FONT_GROSS):
-        try:
-            f.load_glyphs(ZEICHEN)
-        except Exception:
-            pass
-
+ui, ANZEIGE_FEHLER = anzeige_laden()
+ui.helligkeit_setzen(helligkeit)
 
 if ANIMATION:
-    ende = start_animation()
-    schriften_vorladen()                       # läuft, während das Logo noch steht
+    ende = ui.start_animation(FW_VERSION)
+    ui.schriften_vorladen()                    # läuft, während das Logo noch steht
     rest = 0.5 - (time.monotonic() - ende)
     if rest > 0:
         time.sleep(rest)
 else:
-    schriften_vorladen()
+    ui.schriften_vorladen()
 
 # ======================= Zustand =======================
 apps = []
@@ -445,8 +219,8 @@ mix_quellen = []            # Programme, die mit ins Mikrofon können
 mix_idx = -1                # aktive Quelle, -1 = keine
 bt_geraete = []             # [Name, Zustand (0 getrennt, 1 verbunden, 2 beschäftigt), Akku oder -1]
 modus = "START"         # START, HAUPT, PROG, AUSGABE, MIKRO, MIX, BT
+ansicht = ""            # was das Display gerade zeigt: start, menue, overlay, update, schoner
 cursor = 0
-scroll = 0
 jetzt = time.monotonic()
 letzte_eingabe = jetzt
 letzte_aktivitaet = jetzt
@@ -467,40 +241,43 @@ def pc_da():
 
 
 HAUPT_MENUE = ("PROG", "AUSGABE", "MIKRO", "MIX", "BT")     # Reihenfolge der Untermenüs
+TITEL = {"HAUPT": "Menü", "PROG": "Fader 3", "AUSGABE": "Ausgabe", "MIKRO": "Mikrofon",
+         "MIX": "Mikro-Mix", "BT": "Bluetooth"}
 
 
 def eintraege(m=None):
-    """Liste aus (Text, Pfeil, Wert). Pfeil: True = ">", sonst Text für den rechten Rand."""
+    """Liste aus (Text, Rechts, Wert, Aktiv). Rechts: True = Untermenü, sonst Text für den
+    rechten Rand. Aktiv: True/False = gewählt bzw. nicht, None = keine Auswahl-Zeile."""
     modus_ = m or modus
     if modus_ == "HAUPT":
-        return [("Zurück", False, None), ("Fader 3", True, None),
-                ("Ausgabe", True, None), ("Mikrofon", True, None),
-                ("Mikro-Mix", True, None), ("Bluetooth", True, None)]
-    liste = [("Zurück", False, None)]
+        return [("Zurück", False, None, None), ("Fader 3", True, None, None),
+                ("Ausgabe", True, None, None), ("Mikrofon", True, None, None),
+                ("Mikro-Mix", True, None, None), ("Bluetooth", True, None, None)]
+    liste = [("Zurück", False, None, None)]
     if not pc_da():
-        return liste + [("(kein PC)", False, None)]
+        return liste + [("(kein PC)", False, None, None)]
     if modus_ == "PROG":
         if not apps:
-            liste.append(("(kein Ton aktiv)", False, None))
+            liste.append(("(kein Ton aktiv)", False, None, None))
         for n in apps:
-            liste.append((("* " if n == f3_name else "  ") + n, False, n))
+            liste.append((n, False, n, n == f3_name))
     elif modus_ == "AUSGABE":
         for i, n in enumerate(ausgaben):
-            liste.append((("* " if i == ausgabe_idx else "  ") + n, False, n))
+            liste.append((n, False, n, i == ausgabe_idx))
     elif modus_ == "MIKRO":
         if not mikros:
-            liste.append(("(kein Mikrofon)", False, None))
+            liste.append(("(kein Mikrofon)", False, None, None))
         for i, n in enumerate(mikros):
-            liste.append((("* " if i == mikro_idx else "  ") + n, False, n))
+            liste.append((n, False, n, i == mikro_idx))
     elif modus_ == "MIX":
         if not mix_bereit:
-            return liste + [("(Kabel fehlt)", False, None), ("(siehe App)", False, None)]
-        liste.append((("* " if mix_idx < 0 else "  ") + "Aus", False, ""))
+            return liste + [("(Kabel fehlt)", False, None, None), ("(siehe App)", False, None, None)]
+        liste.append(("Aus", False, "", mix_idx < 0))
         for i, n in enumerate(mix_quellen):
-            liste.append((("* " if i == mix_idx else "  ") + n, False, n))
+            liste.append((n, False, n, i == mix_idx))
     elif modus_ == "BT":
         if not bt_geraete:
-            liste.append(("(keine Geräte)", False, None))
+            liste.append(("(keine Geräte)", False, None, None))
         # Zustand: 0 getrennt, 1 verbunden, 2 beschäftigt; 3/4 = getrennt/verbunden, nur über Windows schaltbar
         for n, zustand, akku in bt_geraete:
             verbunden = zustand in (1, 4)
@@ -510,127 +287,60 @@ def eintraege(m=None):
                 rechts = "%d%%" % akku
             else:
                 rechts = ""
-            liste.append((("* " if verbunden else "  ") + n, rechts, n))
+            liste.append((n, rechts, n, verbunden))
     return liste
 
 
-_gekuerzt = {}
-
-
-def kuerzen(t, rechts):
-    """Kürzt t so, dass rechts daneben noch der Text am rechten Rand passt."""
-    if not rechts:
-        return t
-    schluessel = (t, rechts)
-    if schluessel in _gekuerzt:
-        return _gekuerzt[schluessel]
-
-    def breite(x):
-        b = 0
-        for c in x:
-            g = FONT_MENU.get_glyph(ord(c))
-            b += g.shift_x if g else 7
-        return b
-
-    platz = 126 - 3 - breite(rechts) - 5
-    kurz = t
-    while len(kurz) > 3 and breite(kurz) > platz:
-        kurz = kurz[:-1]
-    if kurz != t:
-        kurz = kurz[:-1].rstrip() + "."
-    if len(_gekuerzt) > 40:
-        _gekuerzt.clear()
-    _gekuerzt[schluessel] = kurz
-    return kurz
-
-
 def menue_zeichnen():
-    global scroll, cursor
+    global cursor
     liste = eintraege()
     cursor = max(0, min(cursor, len(liste) - 1))
-    if cursor < scroll:
-        scroll = cursor
-    elif cursor >= scroll + ZEILEN:
-        scroll = cursor - ZEILEN + 1
-    scroll = max(0, min(scroll, max(0, len(liste) - ZEILEN)))
-    for zeile in range(ZEILEN):
-        idx = scroll + zeile
-        t, pfeil, _ = liste[idx] if idx < len(liste) else ("", False, None)
-        farbe = SCHWARZ if idx == cursor else WEISS
-        p = ">" if pfeil is True else (pfeil or "")
-        if p and pfeil is not True:
-            t = kuerzen(t, p)
-        # nur Geändertes anfassen – jede Änderung kostet Rechenzeit und Übertragung
-        lbl, pf = menue_labels[zeile], menue_pfeile[zeile]
-        if lbl.text != t:
-            lbl.text = t
-        if lbl.color != farbe:
-            lbl.color = farbe
-        if pf.text != p:
-            pf.text = p
-        if pf.color != farbe:
-            pf.color = farbe
-    y = (cursor - scroll) * ZEILENHOEHE
-    if balken.y != y:
-        balken.y = y
-
-
-def gross_setzen(lbl, t):
-    schrift_setzen(lbl, FONT_GROSS, t)
-    if lbl.bounding_box[2] > 124:
-        schrift_setzen(lbl, FONT_MENU, t)
+    ui.menue_zeichnen(liste, cursor, TITEL.get(modus, ""))
 
 
 def start_zeichnen():
-    if lbl_name.text != f3_name:
-        gross_setzen(lbl_name, f3_name)
-    da = pc_da()
-    lbl_pc.text = "" if da else "kein PC"
-    m = ""
-    if da and mute_an:
-        m = mute_name + " aus"
-        if len(m) > 13:
-            m = "STUMM"
-    if lbl_mute.text != m:
-        lbl_mute.text = m
-        if m:
-            w = lbl_mute.bounding_box[2]
-            mute_bg.x = 125 - w - 2
-            mute_bg.width = w + 4
-    mute_bg.hidden = not m
     aus = ausgaben[ausgabe_idx] if 0 <= ausgabe_idx < len(ausgaben) else "-"
-    if lbl_ausgabe.text != aus:
-        lbl_ausgabe.text = aus
-    mix_marke.hidden = not (da and mix_bereit and mix_idx >= 0) or gesperrt
+    ui.start_zeichnen(f3_name, pc_da(), mute_an, mute_name, aus, mix_bereit and mix_idx >= 0, gesperrt)
+
+
+def ansicht_setzen(neu):
+    global ansicht
+    ansicht = neu
+    ui.zeigen(neu)
+
+
+def fader_werte():
+    ui.fader_werte([f.wert for f in fader], skala, gesperrt)
 
 
 def bild_zeigen():
     """Zeigt das zum Zustand passende Bild."""
     if schlaeft and not update_laeuft:
-        display.root_group = schoner
+        ansicht_setzen("schoner")
     elif update_laeuft:
-        display.root_group = update_bild
+        ansicht_setzen("update")
     elif time.monotonic() < overlay_bis:
-        display.root_group = overlay
+        ansicht_setzen("overlay")
     elif modus == "START":
+        fader_werte()
         start_zeichnen()
-        display.root_group = start
+        ansicht_setzen("start")
     else:
         menue_zeichnen()
-        display.root_group = menue
+        ansicht_setzen("menue")
 
 
 def gehe_zu(neuer_modus, neuer_cursor=0):
-    global modus, cursor, scroll, overlay_bis
+    global modus, cursor, overlay_bis
     modus = neuer_modus
     cursor = neuer_cursor
-    scroll = 0
+    ui.menue_reset()
     overlay_bis = 0
     bild_zeigen()
 
 
 def cursor_auf(ziel_modus, name, standard=1):
-    for i, (_, _, wert) in enumerate(eintraege(ziel_modus)):
+    for i, (_, _, wert, _) in enumerate(eintraege(ziel_modus)):
         if wert is not None and wert == name:
             return i
     return standard
@@ -640,22 +350,11 @@ def overlay_zeigen(i):
     global overlay_bis
     if not overlay_an or update_laeuft:
         return
-    ov_name.text = namen[i]
-    if i == 2 and gesperrt:
-        schrift_setzen(ov_wert, FONT_MENU, "ganz runter!")
-    else:
-        schrift_setzen(ov_wert, FONT_GROSS, "%d %%" % ((fader[i].wert * skala[i] + 500) // 1000))
-    ov_fuell.width = max(1, fader[i].wert * 116 // 1000)
-    if skala[i] > 100:
-        ov_marke.x = 6 + 116 * 100 // skala[i]
-        ov_marke.hidden = False
-    else:
-        ov_marke.hidden = True
-    ov_rahmen.hidden = False
-    ov_fuell.hidden = False
+    fader_werte()
+    ui.overlay_fader(i, namen[i], fader[i].wert, skala[i], i == 2 and gesperrt)
     overlay_bis = time.monotonic() + OVERLAY_SEK
-    if display.root_group is not overlay:
-        display.root_group = overlay
+    if ansicht != "overlay":
+        ansicht_setzen("overlay")
 
 
 def overlay_text(name, wert):
@@ -663,14 +362,11 @@ def overlay_text(name, wert):
     global overlay_bis
     if not overlay_an or update_laeuft:
         return
-    ov_name.text = name
-    gross_setzen(ov_wert, wert)
-    ov_rahmen.hidden = True
-    ov_fuell.hidden = True
-    ov_marke.hidden = True
+    fader_werte()
+    ui.overlay_text(name, wert)
     overlay_bis = time.monotonic() + OVERLAY_SEK
-    if display.root_group is not overlay:
-        display.root_group = overlay
+    if ansicht != "overlay":
+        ansicht_setzen("overlay")
 
 
 def aufwachen():
@@ -682,7 +378,7 @@ def aufwachen():
         schlaeft = False
         bild_zeigen()
     if gedimmt:
-        helligkeit_setzen(helligkeit)
+        ui.helligkeit_setzen(helligkeit)
         gedimmt = False
     return war_aus
 
@@ -709,7 +405,7 @@ def taster_gedrueckt():
         else:
             gehe_zu("BT", 1)
         return
-    _, _, wert = eintraege()[cursor]
+    _, _, wert, _ = eintraege()[cursor]
     if cursor == 0:
         gehe_zu("HAUPT", HAUPT_MENUE.index(modus) + 1)
     elif wert is None:
@@ -763,7 +459,7 @@ def cfg_anwenden(teile):
             if schluessel == "brightness":
                 helligkeit = int(wert) / 100
                 if not gedimmt:
-                    helligkeit_setzen(helligkeit)
+                    ui.helligkeit_setzen(helligkeit)
             elif schluessel == "saver":
                 schoner_sek = int(wert)
             elif schluessel == "overlay":
@@ -780,7 +476,9 @@ def zeile_verarbeiten(zeile):
     teile = zeile.split("\t")
     befehl = teile[0]
     if befehl == "PING":
-        senden("PONG\tDASH\t%d\t%s\t%d" % (PROTO, FW_VERSION, 1 if BOOT_OK else 0))
+        # ab Firmware 2.6 zusätzlich: Display (oled, rund, keins) und ggf. der Fehler beim Starten
+        senden("PONG\tDASH\t%d\t%s\t%d\t%s\t%s" % (PROTO, FW_VERSION, 1 if BOOT_OK else 0, ui.ART,
+                                                    ANZEIGE_FEHLER.replace("\t", " ")[:120]))
         return
     if befehl == "SYNC":
         for i in range(3):
@@ -816,6 +514,7 @@ def zeile_verarbeiten(zeile):
     elif befehl == "F3" and len(teile) > 1:
         if len(teile) > 2 and teile[2] == "1" and teile[1] != f3_name:
             gesperrt = True
+            fader_werte()
         f3_name = teile[1]
         if len(namen) == 3:
             namen[2] = f3_name
@@ -845,12 +544,12 @@ def zeile_verarbeiten(zeile):
         except Exception:
             pass
         aufwachen()
-        upd_fuell.width = 1
+        ui.update_fortschritt(0)
         bild_zeigen()
         return
     elif befehl == "PROGRESS" and len(teile) > 1:
         try:
-            upd_fuell.width = max(1, min(116, int(teile[1]) * 116 // 100))
+            ui.update_fortschritt(int(teile[1]))
         except ValueError:
             pass
         return
@@ -863,16 +562,16 @@ def zeile_verarbeiten(zeile):
         bild_zeigen()
         return
     elif befehl == "REBOOT":
-        upd_text.text = "Neustart ..."
+        ui.update_text("Neustart ...")
         time.sleep(0.3)
         microcontroller.reset()
     else:
         return
     if update_laeuft:
         return
-    if display.root_group is start:
+    if ansicht == "start":
         start_zeichnen()
-    elif display.root_group is menue:
+    elif ansicht == "menue":
         menue_zeichnen()
 
 
@@ -914,11 +613,15 @@ while True:
             if fader[2].wert <= UNTEN_SCHWELLE:
                 gesperrt = False
                 fader_senden(2, fader[2].wert)
-                if display.root_group is overlay:
+                if ansicht == "overlay":
                     overlay_zeigen(2)
+                elif ansicht == "start":
+                    fader_werte()
             continue
         if v is not None:
             fader_senden(i, v)
+            if ansicht == "start":
+                fader_werte()
 
     # Encoder drehen
     pos = encoder.position
@@ -974,31 +677,21 @@ while True:
             bild_zeigen()
 
     # Hinweis blinken lassen (ersetzt die Ausgabezeile)
-    if display.root_group is start:
-        if gesperrt:
-            an = int(jetzt / BLINK_SEKUNDEN) % 2 == 0
-            soll = "Regler ganz runter!" if an else ""
-            if lbl_hinweis.text != soll:
-                lbl_hinweis.text = soll
-            ico_ausgabe.hidden = True
-            lbl_ausgabe.hidden = True
-            mix_marke.hidden = True
-        elif lbl_hinweis.text or ico_ausgabe.hidden:
-            lbl_hinweis.text = ""
-            ico_ausgabe.hidden = False
-            lbl_ausgabe.hidden = False
+    if ansicht == "start":
+        if ui.start_hinweis(gesperrt, int(jetzt / BLINK_SEKUNDEN) % 2 == 0):
+            fader_werte()
             start_zeichnen()
 
     # Bildschirmschoner: gedimmtes, wanderndes Logo (schont das OLED, sieht aber nicht "aus" aus)
     if schoner_sek > 0 and not update_laeuft:
         if schlaeft:
-            schoner_schritt(jetzt)
+            ui.schoner_schritt(jetzt)
         elif jetzt - letzte_aktivitaet > schoner_sek:
             schlaeft = True
             overlay_bis = 0
-            helligkeit_setzen(max(0.02, helligkeit * 0.4))
+            ui.helligkeit_setzen(max(0.02, helligkeit * 0.4))
             gedimmt = True
-            schoner_schritt(jetzt)
+            ui.schoner_schritt(jetzt)
             bild_zeigen()
     elif schlaeft and not update_laeuft:
         aufwachen()                            # Schoner wurde in der App ausgeschaltet

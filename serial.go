@@ -21,6 +21,8 @@ type Remote struct {
 	Proto   int
 	Version string
 	BootOK  bool
+	Display string // ab Firmware 2.6: "oled", "rund" oder "keins"; "" = ältere Firmware (immer OLED)
+	DispErr string // warum das Display nicht startete
 }
 
 func parsePong(s string) (Remote, bool) {
@@ -39,6 +41,12 @@ func parsePong(s string) (Remote, bool) {
 	}
 	if len(f) > 4 {
 		r.BootOK = f[4] == "1"
+	}
+	if len(f) > 5 {
+		r.Display = f[5]
+	}
+	if len(f) > 6 {
+		r.DispErr = f[6]
 	}
 	return r, true
 }
@@ -118,7 +126,7 @@ func (l *Link) run() {
 			l.portName = name
 			l.remote = rem
 			l.mu.Unlock()
-			log.Printf("Verbunden: %s (Firmware %s, Protokoll %d, boot %v)", name, rem.Version, rem.Proto, rem.BootOK)
+			log.Printf("Verbunden: %s (Firmware %s, Protokoll %d, boot %v, Display %q %s)", name, rem.Version, rem.Proto, rem.BootOK, rem.Display, rem.DispErr)
 			l.onStatus(true, name)
 			l.onConnect(rem)
 			l.serve(c)

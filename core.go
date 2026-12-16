@@ -12,7 +12,7 @@ package main
 //                BT\t<name>\t<Zustand>\t<Akku oder -1>... (ab Firmware 2.3; Zustand 0 getrennt, 1 verbunden,
 //                   2 beschäftigt, ab App 2.6 auch 3 getrennt / 4 verbunden = nur über Windows schaltbar)
 //                UPDATING | PROGRESS\t<0-100> | UPDATE_ABORT | REBOOT
-//   Pico -> PC:  PONG\tDASH\t<proto>\t<version>\t<boot ok> | F\t<1-3>\t<0-1000>
+//   Pico -> PC:  PONG\tDASH\t<proto>\t<version>\t<boot ok>[\t<display oled/rund/keins>\t<Fehler>] | F\t<1-3>\t<0-1000>
 //                SETAPP\t<name> | SETOUT\t<name> | SETIN\t<name> | MUTE (langer Druck, ab Firmware 2.2)
 //                SETMIX\t<name> (leer = kein Programm) | BTCON\t<name>\t<1 verbinden/0 trennen> (ab Firmware 2.3)
 //

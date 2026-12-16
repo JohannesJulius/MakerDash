@@ -33,7 +33,28 @@ sys.modules["time"] = tm
 board = types.ModuleType("board")
 for n in ["GP%d" % i for i in range(29)]: setattr(board, n, n)
 sys.modules["board"] = board
-busio = types.ModuleType("busio"); busio.I2C = lambda scl, sda, frequency=100000: ("i2c", scl, sda, frequency); sys.modules["busio"] = busio
+# Welches Display "angeschlossen" ist: SIM_DISPLAY=rund (rundes TFT) oder oled (Standard)
+SIM_DISPLAY = os.environ.get("SIM_DISPLAY", "oled")
+class _I2C:
+    def __init__(self, scl, sda, frequency=100000):
+        if SIM_DISPLAY != "oled":
+            raise RuntimeError("No pull up found on SDA or SCL; check your wiring")
+    def try_lock(self): return True
+    def unlock(self): pass
+    def scan(self): return [0x3C]
+    def deinit(self): pass
+busio = types.ModuleType("busio"); busio.I2C = _I2C
+busio.SPI = lambda clock, MOSI=None, MISO=None: ("spi", clock, MOSI)
+sys.modules["busio"] = busio
+sys.path.insert(0, _FWDIR)
+# Dateien, die die Firmware vom CIRCUITPY-Laufwerk liest, aus firmware/ liefern
+import builtins as _bi
+_open = _bi.open
+def _fw_open(p, *a, **k):
+    if isinstance(p, str) and p in ("/ring.bin",):
+        p = os.path.join(_FWDIR, p.lstrip("/"))
+    return _open(p, *a, **k)
+_bi.open = _fw_open
 
 # ---------- analog ----------
 ADC = {}
@@ -142,6 +163,15 @@ class SSD1306:
     def sleep(self): self.awake = False
     def wake(self): self.awake = True
 ssd.SSD1306 = SSD1306; sys.modules["adafruit_displayio_ssd1306"] = ssd
+# rundes TFT: fourwire + GC9A01A nachgebildet, gezeichnet wird mit render_rund()
+fw = types.ModuleType("fourwire"); fw.FourWire = lambda spi, command=None, chip_select=None, reset=None, baudrate=0: ("fourwire", command, chip_select, reset, baudrate)
+sys.modules["fourwire"] = fw
+gcm = types.ModuleType("adafruit_gc9a01a")
+class GC9A01A:
+    def __init__(self, bus, width=240, height=240, rotation=0, backlight_pin=None):
+        self.root_group = None; self.brightness = 1.0; self.awake = True; self.bus = bus
+        self.rotation, self.backlight_pin = rotation, backlight_pin; DISPLAY["d"] = self
+gcm.GC9A01A = GC9A01A; sys.modules["adafruit_gc9a01a"] = gcm
 
 # ---------- vectorio / supervisor / microcontroller / os ----------
 vio = types.ModuleType("vectorio")
@@ -208,6 +238,48 @@ def _render_real(img):
                         if 0 <= X < 128 and 0 <= Y < 64: img.putpixel((X, Y), 255 if e.pixel_shader[0] else 0)
     walk(DISPLAY["d"].root_group, 0, 0)
 
+def render_rund(scale=2):
+    """Rundes TFT in Farbe (nur mit den echten Bibliotheken)."""
+    W = 240
+    img = Image.new("RGB", (W, W), (0, 0, 0))
+    pix = img.load()
+    def rgb(c): return ((c >> 16) & 255, (c >> 8) & 255, c & 255)
+    def walk(g, ox, oy):
+        if g.hidden: return
+        ox += g.x; oy += g.y
+        for e in g:
+            if isinstance(e, _rdio.Group): walk(e, ox, oy); continue
+            if e.hidden: continue
+            if isinstance(e, _rdio.TileGrid):
+                b, pal = e.bitmap, e.pixel_shader
+                for yy in range(b.height):
+                    Y = oy + e.y + yy
+                    if not 0 <= Y < W: continue
+                    for xx in range(b.width):
+                        v = b[xx, yy]
+                        if pal.is_transparent(v): continue
+                        X = ox + e.x + xx
+                        if 0 <= X < W and (v or len(pal) > 2): pix[X, Y] = rgb(pal[v])
+            else:
+                col = rgb(e.pixel_shader[0]); d = ImageDraw.Draw(img)
+                X, Y = ox + e.x, oy + e.y
+                if isinstance(e, _rvio.Rectangle):
+                    d.rectangle([X, Y, X + e.width - 1, Y + e.height - 1], fill=col)
+                elif isinstance(e, _rvio.Circle):
+                    r = e.radius; d.ellipse([X - r, Y - r, X + r, Y + r], fill=col)
+                elif isinstance(e, _rvio.Polygon):
+                    d.polygon([(X + px, Y + py) for px, py in e.points], fill=col)
+    if "d" not in DISPLAY or DISPLAY["d"].root_group is None:
+        raise SystemExit("Kein Bild – Display nicht gestartet: %s" % G.get("ANZEIGE_FEHLER"))
+    walk(DISPLAY["d"].root_group, 0, 0)
+    d = DISPLAY["d"]
+    if d.brightness < 0.99:
+        img = img.point(lambda p: int(p * max(0.15, d.brightness)))
+    # außerhalb des runden Displays: Gehäuse
+    maske = Image.new("L", (W, W), 0); ImageDraw.Draw(maske).ellipse([0, 0, W - 1, W - 1], fill=255)
+    bg = Image.new("RGB", (W, W), (32, 34, 38)); bg.paste(img, (0, 0), maske)
+    return bg.resize((W * scale, W * scale), Image.NEAREST)
+
 def render(scale=4):
     img = Image.new("L", (128, 64), 0)
     def walk(g, ox=0, oy=0):
@@ -240,11 +312,16 @@ def render(scale=4):
     elif d.brightness < 0.5: img = img.point(lambda p: p * 0.45)
     return img.resize((128 * scale, 64 * scale), Image.NEAREST)
 
+G = {}
+
 def run(code_path, scenario):
     global SCENARIO
     SCENARIO = scenario
     src = open(code_path).read()
+    G.clear(); G["__name__"] = "__main__"
     try:
-        exec(compile(src, code_path, "exec"), {"__name__": "__main__"})
+        exec(compile(src, code_path, "exec"), G)
     except Stop:
         pass
+    if G.get("ANZEIGE_FEHLER"):
+        raise SystemExit("Display ließ sich nicht starten: " + G["ANZEIGE_FEHLER"])
