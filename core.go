@@ -5,7 +5,7 @@ package main
 // Kernlogik: Protokoll mit dem Pico, Menülisten, Fader -> Lautstärke.
 //
 //   PC -> Pico:  PING | SYNC | APPS\t<name>... | OUTS\t<idx>\t<name>... | INS\t<idx>\t<name>...
-//                F3\t<name>[\t<sperren 0/1>] | LABELS\t<f1>\t<f2>\t<f3> | CFG\t<k>\t<v>...
+//                F3\t<name>[\t<sperren 0/1>[\t<Abholpunkt 0-1000 oder -1>]] (Abholpunkt ab App 2.8) | LABELS\t<f1>\t<f2>\t<f3> | CFG\t<k>\t<v>...
 //                MUTE\t<0/1>\t<name> (ab Firmware 2.2)
 //                SCALE\t<max1>\t<max2>\t<max3> (Prozent bei Fader ganz oben, z. B. 300 für Mikro-Boost; ab Firmware 2.4)
 //                MIXS\t<bereit 0/1>\t<aktiv oder -1>\t<name>... (ab Firmware 2.3)
@@ -257,18 +257,29 @@ func setFader3App(key string, fromUI bool) {
 		boostAssigned(c, key)
 	}, true)
 	updateMix()
-	// Das Dashboard sperrt Fader 3, bis er ganz unten war – bis dahin gilt die alte Stellung nicht
+	// Das Dashboard sperrt Fader 3, bis er die aktuelle Lautstärke des neuen Ziels "abgeholt" hat
+	// (wie Pickup beim Tempo-Fader am DJ-Controller) – bis dahin gilt die alte Stellung nicht.
 	faderMu.Lock()
 	faderValues[2] = -1
 	faderMu.Unlock()
-	if fromUI {
-		var name string
-		st := audio.State()
-		withConfig(func(c *Config) { name = buildMenus(st, c).f3 }, false)
-		link.Send("F3\t" + name + "\t1") // Fader 3 am Dashboard sperren
-	}
+	link.Send(f3LockLine())
 	pushToPico(false)
 	markDirty()
+}
+
+// f3LockLine sperrt Fader 3 am Dashboard und nennt den Abholpunkt: die jetzige Lautstärke des
+// neuen Ziels als Fader-Stellung (-1 = unbekannt, z. B. Programm läuft nicht -> ganz runter).
+// Ältere Firmware ignoriert das letzte Feld und wartet wie bisher auf "ganz unten".
+func f3LockLine() string {
+	st := audio.State()
+	lv := audio.Levels()
+	var name string
+	ziel := -1
+	withConfig(func(c *Config) {
+		name = buildMenus(st, c).f3
+		ziel = softValue(c, 3, lv)
+	}, false)
+	return fmt.Sprintf("F3\t%s\t1\t%d", name, ziel)
 }
 
 func lookup(list []menuItem, name string) string {

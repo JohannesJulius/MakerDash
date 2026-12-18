@@ -27,6 +27,10 @@ def _sleep(s):
     CLOCK[0] += max(s, 0.005)
     SCENARIO.tick()
 tm.sleep = _sleep
+import time as _echte_zeit                     # neuere Blinka-Versionen brauchen weitere Funktionen
+for _n in ("time", "time_ns", "monotonic_ns", "perf_counter", "localtime", "struct_time"):
+    if not hasattr(tm, _n) and hasattr(_echte_zeit, _n):
+        setattr(tm, _n, getattr(_echte_zeit, _n))
 sys.modules["time"] = tm
 
 # ---------- board / busio ----------

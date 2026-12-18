@@ -5,7 +5,7 @@
 # Die Anzeige steckt in anzeige_oled.py (0,96"-OLED) bzw. anzeige_rund.py (1,28"-Rund-TFT);
 # welches Display angeschlossen ist, erkennt die Firmware beim Start selbst.
 
-FW_VERSION = "2.6.2"
+FW_VERSION = "2.7.0"
 PROTO = 2
 BOOT_MARKER = "DASHBOOT 2"
 
@@ -42,6 +42,7 @@ schoner_sek = cfg_int("DASH_SAVER", 300)          # 0 = aus
 overlay_an = cfg_int("DASH_OVERLAY", 1)
 
 UNTEN_SCHWELLE = 15         # Fader 3 gilt als "unten" bei Wert <= 15 (von 1000)
+FANG = 15                   # so nah am Abholpunkt gilt Fader 3 als "abgeholt"
 BLINK_SEKUNDEN = 0.4
 MENU_TIMEOUT = 15
 PC_TIMEOUT = 8
@@ -213,6 +214,11 @@ f3_name = "-"
 namen = ["Fader 1", "Fader 2", "Fader 3"]
 skala = [100, 100, 100]      # Prozent bei Fader ganz oben (Mikro-Boost: z. B. 300)
 gesperrt = False
+# Abholen (wie Pickup am DJ-Controller): nach dem Neubelegen von Fader 3 nennt der PC die jetzige
+# Lautstärke des neuen Ziels. Fader 3 wird erst frei, wenn er diesen Punkt erreicht oder überfährt.
+# None = Punkt unbekannt (ältere App, Programm läuft nicht) -> wie früher ganz runter.
+sperr_ziel = None
+sperr_seite = 0             # auf welcher Seite des Punkts der Fader beim Sperren stand
 letzte_rx = -100.0
 mix_bereit = False          # virtuelles Kabel am PC vorhanden
 mix_quellen = []            # Programme, die mit ins Mikrofon können
@@ -346,6 +352,41 @@ def cursor_auf(ziel_modus, name, standard=1):
     return standard
 
 
+def sperren(ziel=None):
+    global gesperrt, sperr_ziel, sperr_seite
+    gesperrt, sperr_ziel, sperr_seite = True, ziel, 0
+    abhol_anzeige()
+
+
+def abholpunkt():
+    return sperr_ziel if sperr_ziel is not None else 0
+
+
+def abgeholt():
+    """True, wenn Fader 3 den Abholpunkt erreicht oder überfahren hat."""
+    global sperr_seite
+    w, z = fader[2].wert, abholpunkt()
+    if z <= UNTEN_SCHWELLE:
+        return w <= UNTEN_SCHWELLE
+    if abs(w - z) <= FANG:
+        return True
+    seite = 1 if w > z else -1
+    if sperr_seite == 0:
+        sperr_seite = seite
+    return seite != sperr_seite
+
+
+def abhol_anzeige():
+    """Ziel und Richtung für die Hinweise am Display (zeichnet nur bei Änderung neu)."""
+    if not gesperrt:
+        return
+    z = abholpunkt()
+    if z <= UNTEN_SCHWELLE:
+        ui.abholen(None, 0, False)
+    else:
+        ui.abholen(z, (z * skala[2] + 500) // 1000, fader[2].wert < z)
+
+
 def overlay_zeigen(i):
     global overlay_bis
     if not overlay_an or update_laeuft:
@@ -414,7 +455,7 @@ def taster_gedrueckt():
         if wert != f3_name:
             f3_name = wert
             namen[2] = wert
-            gesperrt = True
+            sperren()                         # Abholpunkt schickt der PC gleich hinterher
         senden("SETAPP\t" + wert)
         gehe_zu("START")
     elif modus == "AUSGABE":
@@ -512,8 +553,18 @@ def zeile_verarbeiten(zeile):
                 pass
         bt_geraete = neu
     elif befehl == "F3" and len(teile) > 1:
-        if len(teile) > 2 and teile[2] == "1" and teile[1] != f3_name:
-            gesperrt = True
+        if len(teile) > 2 and teile[2] == "1":
+            if teile[1] != f3_name:
+                sperren()
+            if gesperrt and len(teile) > 3:
+                try:
+                    z = int(teile[3])
+                except ValueError:
+                    z = -1
+                sperren(z if 0 <= z <= 1000 else None)
+                if abgeholt():                # steht schon am richtigen Punkt: gleich frei
+                    gesperrt = False
+                    fader_senden(2, fader[2].wert)
             fader_werte()
         f3_name = teile[1]
         if len(namen) == 3:
@@ -610,13 +661,15 @@ while True:
             aufwachen()
             overlay_zeigen(i)
         if i == 2 and gesperrt:
-            if fader[2].wert <= UNTEN_SCHWELLE:
+            if abgeholt():
                 gesperrt = False
                 fader_senden(2, fader[2].wert)
                 if ansicht == "overlay":
                     overlay_zeigen(2)
                 elif ansicht == "start":
                     fader_werte()
+            else:
+                abhol_anzeige()               # Richtung (hoch/runter) kann sich umdrehen
             continue
         if v is not None:
             fader_senden(i, v)

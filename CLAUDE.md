@@ -45,8 +45,9 @@ cd tools/picosim && python3 test_v24.py    # Mikro-Boost-Anzeige (SCALE, Firmwar
 cd tools/picosim && python3 test_v25.py    # Bluetooth-Menü mit allen Geräten (Firmware 2.5)
 cd tools/picosim && python3 test_rund.py   # rundes 1,28"-Display (Farbe, echte Bibliotheken)
 cd tools/picosim && python3 bench_rund.py  # rundes Display: übertragene Pixel je Bild beim Fader-Schieben
+cd tools/picosim && python3 test_abholen.py # Fader 3 abholen nach Neubelegen (OLED + rund)
 tools/mixtest/run.sh 20                    # Mixer unter Wine + PulseAudio: Sinus -> Test-Mikrofon -> Kabel, wertet Aussetzer aus
-tools/picosim/e2e_mix.sh                   # simulierte Firmware bedient das Mix-Menü der echten .exe unter Wine
+tools/picosim/e2e_mix.sh                   # simulierte Firmware bedient Mix-Menü + Fader-3-Wahl der echten .exe unter Wine
 ```
 In diesem Container braucht Go `GOPROXY=direct GOSUMDB=off`; vor `apt-get install wine nsis socat xvfb
 pulseaudio sox` erst `apt-get update`. Unter Wine heißt das Programm `wine` (kein `wine64`).
@@ -54,7 +55,7 @@ Wine kann WebView2, Audio-Sitzungen und das Umschalten des Standardgeräts (IPol
 nachbilden – das muss auf echtem Windows geprüft werden. `tools/picosim/e2e_fw.py` verbindet die
 simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
 
-## Stand (16.12.2026)
+## Stand (18.12.2026)
 - 2.0.0: Fenster blieb auf echtem Windows schwarz (WebView2 in verstecktes Fenster eingebettet).
 - 2.0.1: Fenster wird vor dem Einbetten angezeigt, `Show()` + `Resize()` danach, Log-Diagnose,
   Ausweichweg über Datei. **Auf echtem Windows bestätigt: App läuft (30.09.2026).**
@@ -128,6 +129,15 @@ simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
   (`eng` in mkfont.py, KORREKTUR (47,1)), Bilder pixelgleich. Messung: `python3 tools/picosim/bench_rund.py`
   (Pixel je Bild beim Fader-Schieben: vorher Mittel 77 399, jetzt 13 754). Firmware 2.6.2.
   Johannes' erstes rundes Display hat einen Riss (wird getauscht); Display startet auf echter Hardware.
+- 2.8.0 (18.12.2026): Fader 3 „abholen“ (Pickup wie Tempo-Fader am DJ-Controller, Johannes' Wunsch).
+  `setFader3App` schickt immer `f3LockLine()` = `F3\t<name>\t1\t<Abholpunkt>` (`softValue` der jetzigen
+  Lautstärke, -1 = unbekannt). Firmware 2.7.0: `sperren(ziel)`, `abgeholt()` (frei bei |w-z| <= FANG
+  oder Seitenwechsel; Ziel None/<= UNTEN_SCHWELLE = alte Regel ganz runter), `abhol_anzeige()` ->
+  `ui.abholen(ziel, prozent, hoch)`; rund: Punkt `abhol_punkt` auf Ring 3 + „hoch/runter auf X %“,
+  OLED: Marken `ov_ziel` + „Regler hoch: X %“. Test: `python3 tools/picosim/test_abholen.py` (beide
+  Displays); e2e_mix prüft die F3-Zeile der echten .exe. Unter Wine gibt es keine Audio-Sitzungen ->
+  Abholpunkt dort immer -1; echter Abholpunkt nur auf Windows prüfbar.
+  `sim.py` reicht fehlende `time`-Funktionen (time_ns …) für neuere Blinka-Versionen durch.
 - Wine im Container: stürzt mit gesetztem `TMPDIR` ab („free(): invalid pointer“) – `unset TMPDIR`
   bzw. `env -u TMPDIR wine …` (in den Testskripten eingebaut).
 - `tools/picosim/sim.py` nutzt die echten Adafruit-Bibliotheken, wenn Blinka installiert ist

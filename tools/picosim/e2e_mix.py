@@ -61,7 +61,18 @@ def steps():
     press(); yield 0.2; turn(3); yield 0.2; press(); yield 0.2; turn(-1); yield 0.2; press(); yield 0.2   # "Aus"
     assert TX[-1] == "SETMIX\t", TX
     yield from wait_for(lambda: last("MIXS") == "MIXS\t1\t-1\tMusik", "PC meldet Mix aus")
-    log.write("OK\n"); print("E2E OK")
+    # Fader 3 neu belegen: PC antwortet mit Sperre + Abholpunkt (ab App 2.8)
+    yield 1
+    press(); yield 0.2; press(); yield 0.2                           # Hauptmenü -> Fader 3
+    ziel = [l for l in sim.G["eintraege"]() if l[2] and l[2] != sim.G["f3_name"]][0][2]
+    while sim.G["eintraege"]()[sim.G["cursor"]][2] != ziel:
+        turn(1); yield 0.2
+    press(); yield 0.2
+    assert TX[-1] == "SETAPP\t" + ziel, TX[-3:]
+    yield from wait_for(lambda: last("F3\t" + ziel + "\t1\t"), "PC sperrt Fader 3 mit Abholpunkt")
+    assert sim.G["gesperrt"], "Fader 3 muss gesperrt sein"
+    log.write(last("F3") + "\n")
+    log.write("OK\n"); print("E2E OK", repr(last("F3\t" + ziel + "\t1\t")))
     raise sim.Stop
 class Scen:
     def __init__(self): self.g = steps(); self.until = 0

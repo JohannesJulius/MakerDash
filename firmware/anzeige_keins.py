@@ -10,7 +10,7 @@ def _nichts(*args, **kwargs):
 
 helligkeit_setzen = zeigen = schoner_schritt = schriften_vorladen = menue_reset = _nichts
 menue_zeichnen = start_zeichnen = start_hinweis = fader_werte = _nichts
-overlay_fader = overlay_text = update_fortschritt = update_text = _nichts
+overlay_fader = overlay_text = update_fortschritt = update_text = abholen = _nichts
 
 
 def start_animation(version):

@@ -118,7 +118,12 @@ ov_marke = displayio.Group()
 ov_marke.append(rechteck(1, 3, 0, 45))
 ov_marke.append(rechteck(1, 3, 0, 58))
 ov_marke.hidden = True
-for teil in (ov_name, ov_wert, ov_rahmen, ov_fuell, ov_marke):
+# Abholpunkt, solange Fader 3 gesperrt ist: kleine Klötzchen über und unter dem Balken
+ov_ziel = displayio.Group()
+ov_ziel.append(rechteck(3, 3, -1, 43))
+ov_ziel.append(rechteck(3, 3, -1, 59))
+ov_ziel.hidden = True
+for teil in (ov_name, ov_wert, ov_rahmen, ov_fuell, ov_marke, ov_ziel):
     overlay.append(teil)
 
 # --- Update-Bildschirm ---
@@ -292,11 +297,26 @@ def start_zeichnen(f3, pc_da, mute_an, mute_name, ausgabe, mix_an, gesperrt):
     mix_marke.hidden = not (pc_da and mix_an) or gesperrt
 
 
+_abholen = [None, 0, False]       # Abholpunkt (None = ganz runter), Prozent, nach oben?
+
+
+def abholen(ziel, prozent, hoch):
+    _abholen[:] = [ziel, prozent, hoch]
+
+
+def _sperr_text(lang):
+    ziel, prozent, hoch = _abholen
+    if ziel is None:
+        return "Regler ganz runter!" if lang else "ganz runter!"
+    r = "hoch" if hoch else "runter"
+    return ("Regler %s: %d %%" % (r, prozent)) if lang else ("%s: %d %%" % (r, prozent))
+
+
 def start_hinweis(gesperrt, an):
     """Blinkender Hinweis statt der Ausgabezeile, solange Fader 3 gesperrt ist.
     Gibt True zurück, wenn das Startbild danach neu gezeichnet werden muss."""
     if gesperrt:
-        soll = "Regler ganz runter!" if an else ""
+        soll = _sperr_text(True) if an else ""
         if lbl_hinweis.text != soll:
             lbl_hinweis.text = soll
         ico_ausgabe.hidden = True
@@ -318,7 +338,7 @@ def fader_werte(werte, skala, gesperrt):
 def overlay_fader(i, name, wert, skala, gesperrt):
     ov_name.text = name
     if gesperrt:
-        schrift_setzen(ov_wert, FONT_MENU, "ganz runter!")
+        schrift_setzen(ov_wert, FONT_MENU, _sperr_text(False))
     else:
         schrift_setzen(ov_wert, FONT_GROSS, "%d %%" % ((wert * skala + 500) // 1000))
     ov_fuell.width = max(1, wert * 116 // 1000)
@@ -327,6 +347,12 @@ def overlay_fader(i, name, wert, skala, gesperrt):
         ov_marke.hidden = False
     else:
         ov_marke.hidden = True
+    ziel = _abholen[0]
+    if gesperrt and ziel is not None:
+        ov_ziel.x = 6 + 116 * ziel // 1000
+        ov_ziel.hidden = False
+    else:
+        ov_ziel.hidden = True
     ov_rahmen.hidden = False
     ov_fuell.hidden = False
 
@@ -338,6 +364,7 @@ def overlay_text(name, wert):
     ov_rahmen.hidden = True
     ov_fuell.hidden = True
     ov_marke.hidden = True
+    ov_ziel.hidden = True
 
 
 def update_fortschritt(prozent):
