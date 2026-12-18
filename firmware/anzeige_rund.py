@@ -134,6 +134,7 @@ ring_tg = displayio.TileGrid(ring_bmp, pixel_shader=ring_pal)
 _farben = [None] * 7
 _stufen = [0, 0, 0]
 _stand = {"werte": [0, 0, 0], "skala": [100, 100, 100], "gesperrt": False, "fokus": None}
+_abholen = [None, 0, False]       # Abholpunkt für Fader 3 (None = ganz runter), Prozent, nach oben?
 
 
 def _farbe(i, f):
@@ -174,7 +175,9 @@ def _ringe_zeichnen():
         _ring_faerben(k, stufe, voll, leer)
         # Punkt bei 100 %, wenn der Fader weiter reicht (Mikro-Boost)
         p = boost_punkte[k]
-        if skala[k] > 100:
+        if k == 2 and gesperrt and _abholen[0] is not None:
+            p.hidden = True                         # dort sitzt jetzt der Abholpunkt
+        elif skala[k] > 100:
             x, y = _punkt(START_GRAD + BOGEN_GRAD * 100 / skala[k], (RINGE[k][0] + RINGE[k][1]) / 2)
             if (p.x, p.y) != (int(x), int(y)):
                 p.x, p.y = int(x), int(y)
@@ -182,6 +185,15 @@ def _ringe_zeichnen():
                 p.hidden = False
         elif not p.hidden:
             p.hidden = True
+    ziel = _abholen[0]
+    if gesperrt and ziel is not None:
+        x, y = _punkt(START_GRAD + BOGEN_GRAD * ziel / 1000, (RINGE[2][0] + RINGE[2][1]) / 2)
+        if (abhol_punkt.x, abhol_punkt.y) != (int(x), int(y)):
+            abhol_punkt.x, abhol_punkt.y = int(x), int(y)
+        if abhol_punkt.hidden:
+            abhol_punkt.hidden = False
+    elif not abhol_punkt.hidden:
+        abhol_punkt.hidden = True
 
 
 # ---------- Startbild (dient auch als Einblendung) ----------
@@ -193,6 +205,12 @@ for k in range(3):
     c.hidden = True
     boost_punkte.append(c)
     haupt.append(c)
+# Abholpunkt auf dem Bogen von Fader 3, solange er gesperrt ist (heller Punkt mit dunklem Rand)
+abhol_punkt = displayio.Group()
+abhol_punkt.append(vectorio.Circle(pixel_shader=_pal(SCHWARZ), radius=7, x=0, y=0))
+abhol_punkt.append(vectorio.Circle(pixel_shader=_pal(BERNSTEIN_HELL), radius=5, x=0, y=0))
+abhol_punkt.hidden = True
+haupt.append(abhol_punkt)
 
 mitte_start = displayio.Group()
 lbl_titel = text(FONT_KLEIN, "Fader 3", (0.5, 0.5), (M, 66), farbe=GEDAEMPFT)
@@ -429,9 +447,25 @@ def start_zeichnen(f3, pc_da, mute_an, mute_name, ausgabe, mix_an, gesperrt):
     marken.y = 160
 
 
+def abholen(ziel, prozent, hoch):
+    neu = [ziel, prozent, hoch]
+    if neu != _abholen:
+        _abholen[:] = neu
+        if display.root_group is haupt:
+            _ringe_zeichnen()
+
+
+def _sperr_text(vorne):
+    ziel, prozent, hoch = _abholen
+    if ziel is None:
+        return vorne + " ganz runter"
+    t = "%s auf %d %%" % ("hoch" if hoch else "runter", prozent)
+    return t if vorne == "Fader 3" else vorne + " " + t     # auf dem Startbild steht "Fader 3" schon darüber
+
+
 def start_hinweis(gesperrt, an):
     if gesperrt:
-        soll = "Fader 3 ganz runter" if an else ""
+        soll = _sperr_text("Fader 3") if an else ""
         if lbl_hinweis.text != soll:
             lbl_hinweis.text = soll
         aus_g.hidden = True
@@ -480,7 +514,7 @@ def overlay_fader(i, name, wert, skala, gesperrt):
     if gesperrt:
         schrift_setzen(ov_wert, FONT_GROSS, "Fader 3")
         _text(ov_wert, ov_wert.text, GEDAEMPFT)
-        _text(ov_unter, "erst ganz runter", BERNSTEIN)
+        _text(ov_unter, _sperr_text("erst"), BERNSTEIN)
     else:
         schrift_setzen(ov_wert, FONT_ZAHL, "%d%%" % ((wert * skala + 500) // 1000))
         _text(ov_wert, ov_wert.text, TEXT)

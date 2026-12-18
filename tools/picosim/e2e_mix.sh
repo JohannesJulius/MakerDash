@@ -14,6 +14,7 @@ GOOS=windows GOARCH=amd64 go build -ldflags "-H windowsgui -X main.AppVersion=0.
 . tools/mixtest/pulse.sh
 
 wineserver -k 2>/dev/null || true
+USER=${USER:-$(whoami)}
 APPDATA_DIR="$HOME/.wine/drive_c/users/$USER/AppData/Roaming/MakerDash"
 mkdir -p "$APPDATA_DIR"; rm -f "$APPDATA_DIR/log.txt" "$APPDATA_DIR"/guard-*
 cat > "$APPDATA_DIR/config.json" <<JSON
