@@ -7,6 +7,8 @@ package main
 // Lautstärke woanders ändert). Steckt man das Dashboard ein, übernehmen wieder die Fader.
 
 import (
+	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -79,12 +81,51 @@ func softValue(c *Config, n int, lv map[string]float32) int {
 	return -1
 }
 
+var (
+	pickupMu      sync.Mutex
+	pickupStates  [3]pickupState
+	pickupLastSet [3]time.Time // wann die App zuletzt selbst über Fader n gestellt hat
+)
+
+func pickupTouched(n int) {
+	pickupMu.Lock()
+	pickupLastSet[n-1] = time.Now()
+	pickupMu.Unlock()
+}
+
+// pickupWatch vergleicht die Windows-Lautstärken mit den Fadern und schickt dem Dashboard einen
+// Abholpunkt, wenn eine Lautstärke am PC verstellt wurde (siehe pickup.go).
+func pickupWatch() {
+	lv := audio.Levels()
+	var targets [3]string
+	var levels [3]int
+	withConfig(func(c *Config) {
+		for n := 1; n <= 3; n++ {
+			targets[n-1] = targetOf(c, n)
+			levels[n-1] = softValue(c, n, lv)
+		}
+	}, false)
+	faderMu.Lock()
+	faders := faderValues
+	faderMu.Unlock()
+	now := time.Now()
+	pickupMu.Lock()
+	defer pickupMu.Unlock()
+	for i := 0; i < 3; i++ {
+		if z := pickupStep(&pickupStates[i], targets[i], levels[i], faders[i], now.Sub(pickupLastSet[i])); z >= 0 {
+			log.Printf("Fader %d: Lautstärke am PC verstellt (%d -> abholen bei %d)", i+1, faders[i], z)
+			link.Send(fmt.Sprintf("LOCK\t%d\t%d", i+1, z))
+		}
+	}
+}
+
 // softPump hält im Software-Modus die Regler der App auf dem Stand von Windows.
 func softPump() {
 	for {
 		time.Sleep(400 * time.Millisecond)
 		foregroundApp() // merkt sich das letzte fremde Programm im Vordergrund (Ziel "Aktives Fenster")
 		if dashboardConnected() {
+			pickupWatch()
 			continue
 		}
 		lv := audio.Levels()

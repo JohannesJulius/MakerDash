@@ -22,11 +22,12 @@ PINS = ("GP28", "GP27", "GP26")
 def setf(i, v): sim.ADC[PINS[i]] = int(400 + v * (65535 - 800))
 def pc(line): ser.rx += (line + "\n").encode()
 def shot(t): shots.append((t, sim.render_rund() if ART == "rund" else sim.render()))
-def f3_werte():
-    """Alle Werte, die der Pico seit dem letzten Aufruf für Fader 3 gemeldet hat."""
+def f_werte(n):
+    """Alle Werte, die der Pico seit dem letzten Aufruf für Fader n gemeldet hat."""
     tx = "".join(ser.tx); ser.tx.clear()
-    return [int(l.split("\t")[2]) for l in tx.split("\n") if l.startswith("F\t3\t")]
-def gesperrt(): return sim.G["gesperrt"]
+    return [int(l.split("\t")[2]) for l in tx.split("\n") if l.startswith("F\t%d\t" % n)]
+def f3_werte(): return f_werte(3)
+def gesperrt(i=2): return sim.G["sperre"][i]
 
 def steps():
     setf(0, 0.5); setf(1, 0.5); setf(2, 0.2)
@@ -38,7 +39,7 @@ def steps():
 
     # 1) Neues Programm steht lauter (60 %) als der Fader (20 %): erst hochschieben
     pc("F3\tDiscord\t1\t600"); yield 0.3
-    assert gesperrt() and sim.G["sperr_ziel"] == 600, sim.G["sperr_ziel"]
+    assert gesperrt() and sim.G["sperr_ziel"][2] == 600, sim.G["sperr_ziel"]
     yield 2.0
     while not sim.G["ui"].lbl_hinweis.text:  # Hinweis blinkt: im sichtbaren Moment fotografieren
         yield 0.1
@@ -80,7 +81,7 @@ def steps():
     # 4) Punkt unbekannt (-1) und ältere App (ohne Feld): wie bisher ganz runter
     for zeile in ("F3\tSpotify\t1\t-1", "F3\tDiscord\t1"):
         pc(zeile); yield 0.3
-        assert gesperrt() and sim.G["sperr_ziel"] is None, zeile
+        assert gesperrt() and sim.G["sperr_ziel"][2] is None, zeile
         setf(2, 0.6); yield 0.3
         assert gesperrt(), "ohne Punkt nur ganz unten frei"
         if zeile.count("\t") == 2:
@@ -94,6 +95,28 @@ def steps():
         yield 2.0
     
 
+    # 5) ab App 2.9: Systemlautstärke am PC verstellt (Tastatur) -> Fader 1 abholen
+    setf(0, 0.3); yield 0.5; f_werte(1)
+    pc("LABELS\tSystem\tMikrofon\tDiscord"); pc("LOCK\t1\t700"); yield 0.3
+    assert gesperrt(0) and sim.G["sperr_ziel"][0] == 700 and not gesperrt(), sim.G["sperre"]
+    yield 2.0
+    shot("8 System am PC auf 70 %: Startbild")
+    setf(0, 0.5); yield 0.3
+    assert gesperrt(0) and f_werte(1) == [], "Fader 1 darf vor dem Punkt nichts senden"
+    shot("9 Fader 1 bei 50 %: hoch auf 70 %")
+    pc("LOCK\t1\t400"); yield 0.3            # nochmal am PC verstellt: neuer Punkt, jetzt runter
+    assert gesperrt(0) and sim.G["sperr_ziel"][0] == 400
+    setf(0, 0.45); yield 0.3
+    assert gesperrt(0)
+    shot("10 neuer Punkt: runter auf 40 %")
+    setf(0, 0.38); yield 0.3                   # überfahren
+    w = f_werte(1)
+    assert not gesperrt(0) and w and w[-1] < 400, w
+    yield 2.0
+    # Fader steht schon (fast) richtig: LOCK sperrt gar nicht erst
+    w = sim.G["fader"][0].wert
+    pc("LOCK\t1\t%d" % (w + 8)); yield 0.3
+    assert not gesperrt(0)
     raise Stop
 
 class Scen:

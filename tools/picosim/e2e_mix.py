@@ -70,7 +70,7 @@ def steps():
     press(); yield 0.2
     assert TX[-1] == "SETAPP\t" + ziel, TX[-3:]
     yield from wait_for(lambda: last("F3\t" + ziel + "\t1\t"), "PC sperrt Fader 3 mit Abholpunkt")
-    assert sim.G["gesperrt"], "Fader 3 muss gesperrt sein"
+    assert sim.G["sperre"][2], "Fader 3 muss gesperrt sein"
     log.write(last("F3") + "\n")
     log.write("OK\n"); print("E2E OK", repr(last("F3\t" + ziel + "\t1\t")))
     raise sim.Stop

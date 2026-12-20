@@ -297,15 +297,16 @@ def start_zeichnen(f3, pc_da, mute_an, mute_name, ausgabe, mix_an, gesperrt):
     mix_marke.hidden = not (pc_da and mix_an) or gesperrt
 
 
-_abholen = [None, 0, False]       # Abholpunkt (None = ganz runter), Prozent, nach oben?
+# je Fader: Abholpunkt (None = ganz runter), Prozent, nach oben?
+_abholen = [[None, 0, False], [None, 0, False], [None, 0, False]]
 
 
-def abholen(ziel, prozent, hoch):
-    _abholen[:] = [ziel, prozent, hoch]
+def abholen(k, ziel, prozent, hoch):
+    _abholen[k] = [ziel, prozent, hoch]
 
 
-def _sperr_text(lang):
-    ziel, prozent, hoch = _abholen
+def _sperr_text(lang, k=2):
+    ziel, prozent, hoch = _abholen[k]
     if ziel is None:
         return "Regler ganz runter!" if lang else "ganz runter!"
     r = "hoch" if hoch else "runter"
@@ -338,7 +339,7 @@ def fader_werte(werte, skala, gesperrt):
 def overlay_fader(i, name, wert, skala, gesperrt):
     ov_name.text = name
     if gesperrt:
-        schrift_setzen(ov_wert, FONT_MENU, _sperr_text(False))
+        schrift_setzen(ov_wert, FONT_MENU, _sperr_text(False, i))
     else:
         schrift_setzen(ov_wert, FONT_GROSS, "%d %%" % ((wert * skala + 500) // 1000))
     ov_fuell.width = max(1, wert * 116 // 1000)
@@ -347,7 +348,7 @@ def overlay_fader(i, name, wert, skala, gesperrt):
         ov_marke.hidden = False
     else:
         ov_marke.hidden = True
-    ziel = _abholen[0]
+    ziel = _abholen[i][0]
     if gesperrt and ziel is not None:
         ov_ziel.x = 6 + 116 * ziel // 1000
         ov_ziel.hidden = False

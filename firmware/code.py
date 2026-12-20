@@ -5,7 +5,7 @@
 # Die Anzeige steckt in anzeige_oled.py (0,96"-OLED) bzw. anzeige_rund.py (1,28"-Rund-TFT);
 # welches Display angeschlossen ist, erkennt die Firmware beim Start selbst.
 
-FW_VERSION = "2.7.0"
+FW_VERSION = "2.8.0"
 PROTO = 2
 BOOT_MARKER = "DASHBOOT 2"
 
@@ -42,7 +42,7 @@ schoner_sek = cfg_int("DASH_SAVER", 300)          # 0 = aus
 overlay_an = cfg_int("DASH_OVERLAY", 1)
 
 UNTEN_SCHWELLE = 15         # Fader 3 gilt als "unten" bei Wert <= 15 (von 1000)
-FANG = 15                   # so nah am Abholpunkt gilt Fader 3 als "abgeholt"
+FANG = 15                   # so nah am Abholpunkt gilt ein Fader als "abgeholt"
 BLINK_SEKUNDEN = 0.4
 MENU_TIMEOUT = 15
 PC_TIMEOUT = 8
@@ -213,12 +213,13 @@ mikro_idx = -1
 f3_name = "-"
 namen = ["Fader 1", "Fader 2", "Fader 3"]
 skala = [100, 100, 100]      # Prozent bei Fader ganz oben (Mikro-Boost: z. B. 300)
-gesperrt = False
-# Abholen (wie Pickup am DJ-Controller): nach dem Neubelegen von Fader 3 nennt der PC die jetzige
-# Lautstärke des neuen Ziels. Fader 3 wird erst frei, wenn er diesen Punkt erreicht oder überfährt.
-# None = Punkt unbekannt (ältere App, Programm läuft nicht) -> wie früher ganz runter.
-sperr_ziel = None
-sperr_seite = 0             # auf welcher Seite des Punkts der Fader beim Sperren stand
+# Abholen (wie Pickup am DJ-Controller): Ein Fader wird gesperrt, wenn seine Lautstärke nicht mehr
+# zu ihm passt – Fader 3 nach dem Neubelegen, alle Fader, wenn die Lautstärke am PC anders verstellt
+# wurde (Tastatur, Windows). Der PC nennt die jetzige Lautstärke als Abholpunkt; frei wird der
+# Fader, wenn er den Punkt erreicht oder überfährt. None = Punkt unbekannt -> ganz runter.
+sperre = [False, False, False]
+sperr_ziel = [None, None, None]
+sperr_seite = [0, 0, 0]     # auf welcher Seite des Punkts der Fader beim Sperren stand
 letzte_rx = -100.0
 mix_bereit = False          # virtuelles Kabel am PC vorhanden
 mix_quellen = []            # Programme, die mit ins Mikrofon können
@@ -306,7 +307,7 @@ def menue_zeichnen():
 
 def start_zeichnen():
     aus = ausgaben[ausgabe_idx] if 0 <= ausgabe_idx < len(ausgaben) else "-"
-    ui.start_zeichnen(f3_name, pc_da(), mute_an, mute_name, aus, mix_bereit and mix_idx >= 0, gesperrt)
+    ui.start_zeichnen(f3_name, pc_da(), mute_an, mute_name, aus, mix_bereit and mix_idx >= 0, sperre[2])
 
 
 def ansicht_setzen(neu):
@@ -316,7 +317,7 @@ def ansicht_setzen(neu):
 
 
 def fader_werte():
-    ui.fader_werte([f.wert for f in fader], skala, gesperrt)
+    ui.fader_werte([f.wert for f in fader], skala, list(sperre))
 
 
 def bild_zeigen():
@@ -352,39 +353,53 @@ def cursor_auf(ziel_modus, name, standard=1):
     return standard
 
 
-def sperren(ziel=None):
-    global gesperrt, sperr_ziel, sperr_seite
-    gesperrt, sperr_ziel, sperr_seite = True, ziel, 0
-    abhol_anzeige()
+def sperren(i, ziel=None):
+    sperre[i], sperr_ziel[i], sperr_seite[i] = True, ziel, 0
+    abhol_anzeige(i)
 
 
-def abholpunkt():
-    return sperr_ziel if sperr_ziel is not None else 0
+def freigeben(i):
+    sperre[i] = False
+    fader_senden(i, fader[i].wert)
+    if ansicht == "overlay":
+        overlay_zeigen(i)
+    elif ansicht == "start":
+        fader_werte()
 
 
-def abgeholt():
-    """True, wenn Fader 3 den Abholpunkt erreicht oder überfahren hat."""
-    global sperr_seite
-    w, z = fader[2].wert, abholpunkt()
+def abholpunkt(i):
+    return sperr_ziel[i] if sperr_ziel[i] is not None else 0
+
+
+def abgeholt(i):
+    """True, wenn Fader i den Abholpunkt erreicht oder überfahren hat."""
+    w, z = fader[i].wert, abholpunkt(i)
     if z <= UNTEN_SCHWELLE:
         return w <= UNTEN_SCHWELLE
     if abs(w - z) <= FANG:
         return True
     seite = 1 if w > z else -1
-    if sperr_seite == 0:
-        sperr_seite = seite
-    return seite != sperr_seite
+    if sperr_seite[i] == 0:
+        sperr_seite[i] = seite
+    return seite != sperr_seite[i]
 
 
-def abhol_anzeige():
+def abhol_anzeige(i):
     """Ziel und Richtung für die Hinweise am Display (zeichnet nur bei Änderung neu)."""
-    if not gesperrt:
+    if not sperre[i]:
         return
-    z = abholpunkt()
+    z = abholpunkt(i)
     if z <= UNTEN_SCHWELLE:
-        ui.abholen(None, 0, False)
+        ui.abholen(i, None, 0, False)
     else:
-        ui.abholen(z, (z * skala[2] + 500) // 1000, fader[2].wert < z)
+        ui.abholen(i, z, (z * skala[i] + 500) // 1000, fader[i].wert < z)
+
+
+def abholpunkt_setzen(i, z):
+    """Zeile vom PC: Abholpunkt für Fader i (0–1000, sonst unbekannt)."""
+    sperren(i, z if 0 <= z <= 1000 else None)
+    if abgeholt(i):                     # steht schon am richtigen Punkt: gleich frei
+        freigeben(i)
 
 
 def overlay_zeigen(i):
@@ -392,7 +407,7 @@ def overlay_zeigen(i):
     if not overlay_an or update_laeuft:
         return
     fader_werte()
-    ui.overlay_fader(i, namen[i], fader[i].wert, skala[i], i == 2 and gesperrt)
+    ui.overlay_fader(i, namen[i], fader[i].wert, skala[i], sperre[i])
     overlay_bis = time.monotonic() + OVERLAY_SEK
     if ansicht != "overlay":
         ansicht_setzen("overlay")
@@ -425,7 +440,7 @@ def aufwachen():
 
 
 def taster_gedrueckt():
-    global f3_name, gesperrt, ausgabe_idx, mikro_idx, mix_idx
+    global f3_name, ausgabe_idx, mikro_idx, mix_idx
     if modus == "START":
         gehe_zu("HAUPT", 1)
         return
@@ -455,7 +470,7 @@ def taster_gedrueckt():
         if wert != f3_name:
             f3_name = wert
             namen[2] = wert
-            sperren()                         # Abholpunkt schickt der PC gleich hinterher
+            sperren(2)                        # Abholpunkt schickt der PC gleich hinterher
         senden("SETAPP\t" + wert)
         gehe_zu("START")
     elif modus == "AUSGABE":
@@ -511,7 +526,7 @@ def cfg_anwenden(teile):
 
 def zeile_verarbeiten(zeile):
     global apps, ausgaben, ausgabe_idx, mikros, mikro_idx, f3_name, letzte_rx
-    global gesperrt, namen, skala, update_laeuft, mute_an, mute_name, mute_bekannt
+    global namen, skala, update_laeuft, mute_an, mute_name, mute_bekannt
     global mix_bereit, mix_quellen, mix_idx, bt_geraete
     letzte_rx = time.monotonic()
     teile = zeile.split("\t")
@@ -523,7 +538,7 @@ def zeile_verarbeiten(zeile):
         return
     if befehl == "SYNC":
         for i in range(3):
-            if i == 2 and gesperrt:
+            if sperre[i]:
                 continue
             fader_senden(i, fader[i].wert)
         return
@@ -552,19 +567,28 @@ def zeile_verarbeiten(zeile):
             except ValueError:
                 pass
         bt_geraete = neu
+    elif befehl == "LOCK" and len(teile) > 2:
+        # ab App 2.9: Lautstärke wurde am PC verstellt -> Fader i erst wieder abholen
+        try:
+            i, z = int(teile[1]) - 1, int(teile[2])
+        except ValueError:
+            return
+        if 0 <= i < 3 and 0 <= z <= 1000:
+            if abs(fader[i].wert - z) > FANG:
+                sperren(i, z)
+                fader_werte()
+            elif sperre[i]:
+                freigeben(i)
+        return
     elif befehl == "F3" and len(teile) > 1:
         if len(teile) > 2 and teile[2] == "1":
             if teile[1] != f3_name:
-                sperren()
-            if gesperrt and len(teile) > 3:
+                sperren(2)
+            if sperre[2] and len(teile) > 3:
                 try:
-                    z = int(teile[3])
+                    abholpunkt_setzen(2, int(teile[3]))
                 except ValueError:
-                    z = -1
-                sperren(z if 0 <= z <= 1000 else None)
-                if abgeholt():                # steht schon am richtigen Punkt: gleich frei
-                    gesperrt = False
-                    fader_senden(2, fader[2].wert)
+                    abholpunkt_setzen(2, -1)
             fader_werte()
         f3_name = teile[1]
         if len(namen) == 3:
@@ -660,16 +684,11 @@ while True:
         if fader[i].bewegt():
             aufwachen()
             overlay_zeigen(i)
-        if i == 2 and gesperrt:
-            if abgeholt():
-                gesperrt = False
-                fader_senden(2, fader[2].wert)
-                if ansicht == "overlay":
-                    overlay_zeigen(2)
-                elif ansicht == "start":
-                    fader_werte()
+        if sperre[i]:
+            if abgeholt(i):
+                freigeben(i)
             else:
-                abhol_anzeige()               # Richtung (hoch/runter) kann sich umdrehen
+                abhol_anzeige(i)              # Richtung (hoch/runter) kann sich umdrehen
             continue
         if v is not None:
             fader_senden(i, v)
@@ -731,7 +750,7 @@ while True:
 
     # Hinweis blinken lassen (ersetzt die Ausgabezeile)
     if ansicht == "start":
-        if ui.start_hinweis(gesperrt, int(jetzt / BLINK_SEKUNDEN) % 2 == 0):
+        if ui.start_hinweis(sperre[2], int(jetzt / BLINK_SEKUNDEN) % 2 == 0):
             fader_werte()
             start_zeichnen()
 
