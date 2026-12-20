@@ -5,7 +5,9 @@ package main
 // Kernlogik: Protokoll mit dem Pico, Menülisten, Fader -> Lautstärke.
 //
 //   PC -> Pico:  PING | SYNC | APPS\t<name>... | OUTS\t<idx>\t<name>... | INS\t<idx>\t<name>...
-//                F3\t<name>[\t<sperren 0/1>[\t<Abholpunkt 0-1000 oder -1>]] (Abholpunkt ab App 2.8) | LABELS\t<f1>\t<f2>\t<f3> | CFG\t<k>\t<v>...
+//                F3\t<name>[\t<sperren 0/1>[\t<Abholpunkt 0-1000 oder -1>]] (Abholpunkt ab App 2.8) |
+//                LOCK\t<1-3>\t<Abholpunkt 0-1000> (ab App 2.9: Lautstärke am PC verstellt, Fader abholen) |
+//                LABELS\t<f1>\t<f2>\t<f3> | CFG\t<k>\t<v>...
 //                MUTE\t<0/1>\t<name> (ab Firmware 2.2)
 //                SCALE\t<max1>\t<max2>\t<max3> (Prozent bei Fader ganz oben, z. B. 300 für Mikro-Boost; ab Firmware 2.4)
 //                MIXS\t<bereit 0/1>\t<aktiv oder -1>\t<name>... (ab Firmware 2.3)
@@ -308,6 +310,7 @@ func handleLine(line string) {
 		faderMu.Lock()
 		faderValues[n-1] = v
 		faderMu.Unlock()
+		pickupTouched(n)
 		levelsDirty()
 		setTargetVolume(n, v)
 	case "SETAPP":

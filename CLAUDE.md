@@ -55,7 +55,7 @@ Wine kann WebView2, Audio-Sitzungen und das Umschalten des Standardgeräts (IPol
 nachbilden – das muss auf echtem Windows geprüft werden. `tools/picosim/e2e_fw.py` verbindet die
 simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
 
-## Stand (18.12.2026)
+## Stand (20.12.2026)
 - 2.0.0: Fenster blieb auf echtem Windows schwarz (WebView2 in verstecktes Fenster eingebettet).
 - 2.0.1: Fenster wird vor dem Einbetten angezeigt, `Show()` + `Resize()` danach, Log-Diagnose,
   Ausweichweg über Datei. **Auf echtem Windows bestätigt: App läuft (30.09.2026).**
@@ -138,6 +138,15 @@ simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
   Displays); e2e_mix prüft die F3-Zeile der echten .exe. Unter Wine gibt es keine Audio-Sitzungen ->
   Abholpunkt dort immer -1; echter Abholpunkt nur auf Windows prüfbar.
   `sim.py` reicht fehlende `time`-Funktionen (time_ns …) für neuere Blinka-Versionen durch.
+- 2.9.0 (20.12.2026): Abholen für alle Fader, wenn die Lautstärke am PC verstellt wurde (Johannes:
+  „das selbe für die Systemlautstärke“). App: `pickup.go` (`pickupStep`, ohne Build-Tag, Test
+  `pickup_test.go`) erkennt Änderungen >= 1 % ohne eigenes Stellen in den letzten 1,5 s
+  (`pickupTouched` im F-Handler), `pickupWatch` in `softPump` (400 ms, nur mit Dashboard) schickt
+  `LOCK\t<n>\t<ziel>`; Ziel `focus` ausgenommen. Firmware 2.8.0: Sperre je Fader (`sperre`,
+  `sperr_ziel`, `sperr_seite` als Listen; `sperren(i, ziel)`, `freigeben(i)`, `abgeholt(i)`,
+  `abholpunkt_setzen`), `ui.abholen(k, …)`, `ui.fader_werte(…, gesperrt-Liste)`; rund: `abhol_punkte`
+  je Ring. Test `test_abholen.py` (Teil 5 = LOCK). Unter Wine lässt sich die Systemlautstärke nicht
+  von außen verstellen (Endpunkt-Lautstärke nicht an PulseAudio gekoppelt) -> nur auf Windows prüfbar.
 - Wine im Container: stürzt mit gesetztem `TMPDIR` ab („free(): invalid pointer“) – `unset TMPDIR`
   bzw. `env -u TMPDIR wine …` (in den Testskripten eingebaut).
 - `tools/picosim/sim.py` nutzt die echten Adafruit-Bibliotheken, wenn Blinka installiert ist
