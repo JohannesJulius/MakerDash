@@ -46,6 +46,9 @@ cd tools/picosim && python3 test_v25.py    # Bluetooth-Menü mit allen Geräten 
 cd tools/picosim && python3 test_rund.py   # rundes 1,28"-Display (Farbe, echte Bibliotheken)
 cd tools/picosim && python3 bench_rund.py  # rundes Display: übertragene Pixel je Bild beim Fader-Schieben
 cd tools/picosim && python3 test_abholen.py # Fader 3 abholen nach Neubelegen (OLED + rund)
+cd tools/picosim && python3 test_laufwerk.py # ausgeblendetes Laufwerk, DRIVE, STATS, Fader-Bremse
+cd tools/picosim && python3 test_boot.py   # boot.py mit nachgebildeten CircuitPython-Modulen
+tools/picosim/e2e_laufwerk.sh              # DRIVE -> settings.toml -> REBOOT mit der echten .exe (E2E_UPDATE=1: Firmware-Update)
 tools/mixtest/run.sh 20                    # Mixer unter Wine + PulseAudio: Sinus -> Test-Mikrofon -> Kabel, wertet Aussetzer aus
 tools/picosim/e2e_mix.sh                   # simulierte Firmware bedient Mix-Menü + Fader-3-Wahl der echten .exe unter Wine
 ```
@@ -55,7 +58,7 @@ Wine kann WebView2, Audio-Sitzungen und das Umschalten des Standardgeräts (IPol
 nachbilden – das muss auf echtem Windows geprüft werden. `tools/picosim/e2e_fw.py` verbindet die
 simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
 
-## Stand (20.12.2026)
+## Stand (01.01.2027)
 - 2.0.0: Fenster blieb auf echtem Windows schwarz (WebView2 in verstecktes Fenster eingebettet).
 - 2.0.1: Fenster wird vor dem Einbetten angezeigt, `Show()` + `Resize()` danach, Log-Diagnose,
   Ausweichweg über Datei. **Auf echtem Windows bestätigt: App läuft (30.09.2026).**
@@ -147,6 +150,23 @@ simulierte Firmware über ein pty (socat) mit der echten .exe unter Wine.
   `abholpunkt_setzen`), `ui.abholen(k, …)`, `ui.fader_werte(…, gesperrt-Liste)`; rund: `abhol_punkte`
   je Ring. Test `test_abholen.py` (Teil 5 = LOCK). Unter Wine lässt sich die Systemlautstärke nicht
   von außen verstellen (Endpunkt-Lautstärke nicht an PulseAudio gekoppelt) -> nur auf Windows prüfbar.
+- 2.10.0 (01.01.2027): FPS-Einbrüche in Spielen, solange das Dashboard steckt – auch bei geschlossener
+  App. HID/MIDI waren schon aus; übrig blieb das Laufwerk CIRCUITPY (Windows fragt Wechsellaufwerke ab,
+  CP antwortet nur zwischen Schleifen; Windows schrieb „System Volume Information“ -> Autoreload).
+  **Ursache nicht bewiesen**, nur wahrscheinlichste. boot.py „DASHBOOT 3“: `storage.disable_usb_drive()`
+  außer NVM[1]==0xD1 (Befehl DRIVE, einmalig) oder Drehgeber-Taster beim Einstecken; druckt
+  `LAUFWERK APP/TASTE/FEHLER`. Firmware 2.9.0: autoreload immer aus, PONG Feld 8 = Laufwerk 0/1,
+  Feld 9 = FNV-1a von settings.toml, Befehle DRIVE/STATS, Fader max. 50/s (`fader_melden`), Laufwerk
+  im APP-Modus nach 10 min ohne Update -> Reset. App: `ensureDrive` (DRIVE, auf Laufwerk + Link
+  warten, danach REBOOT), `writeSettings` vergleicht Kennung (auto nur einmal je Stand, gegen
+  Neustart-Schleifen), `watchDrives` nur ohne Dashboard (2 s/10 s), `Link.run` mit `backoff`
+  1,5–15 s + `Kick` bei WM_DEVICECHANGE (Nachrichtenfenster), Leser 8/20 ms, Audio: `refreshLevels`
+  alle 1,5 s, volle Aufzählung alle 6 s (30 s ohne appWatch), `foregroundApp` cached PID, Bluetooth
+  20 s/5 s, `uiPump` schläft ohne Fenster. `Config.Background` (NoBluetooth/NoAppWatch/NoPickup/
+  NoSoftMode/NoDriveWatch) + `Config.Debug`; `diag.go` (Ringpuffer 5000, `diag.Time` > 5 ms,
+  Nachrichten/s, STATS vom Pico), „Diagnose speichern“ -> diagnose.txt. Tests: `diag_test.go`,
+  `tools/picosim/test_laufwerk.py`, `test_boot.py`, `tools/picosim/e2e_laufwerk.sh` (+ `E2E_UPDATE=1`;
+  Wine merkt sich Laufwerke beim Programmstart -> P: ist die ganze Zeit da).
 - Wine im Container: stürzt mit gesetztem `TMPDIR` ab („free(): invalid pointer“) – `unset TMPDIR`
   bzw. `env -u TMPDIR wine …` (in den Testskripten eingebaut).
 - `tools/picosim/sim.py` nutzt die echten Adafruit-Bibliotheken, wenn Blinka installiert ist

@@ -163,11 +163,23 @@ type FirmwareManager struct {
 	busy      bool
 	waitVer   string
 	waitSince time.Time
+	driveReq  bool   // Laufwerk wurde beim Dashboard angefordert (es startet dafür neu)
+	autoSync  string // settings.toml-Stand, der in dieser Sitzung schon automatisch geschrieben wurde
+	scanKick  chan struct{}
 }
 
 var firmware = &FirmwareManager{
-	st:    FirmwareState{State: "unknown", Bundled: bundledFirmware},
-	setup: SetupState{State: "idle"},
+	st:       FirmwareState{State: "unknown", Bundled: bundledFirmware},
+	setup:    SetupState{State: "idle"},
+	scanKick: make(chan struct{}, 1),
+}
+
+// KickScan: Geräte wurden an- oder abgesteckt – Laufwerke gleich neu ansehen.
+func (m *FirmwareManager) KickScan() {
+	select {
+	case m.scanKick <- struct{}{}:
+	default:
+	}
 }
 
 func (m *FirmwareManager) Snapshot() (FirmwareState, SetupState, []driveInfo, []driveInfo) {
@@ -198,19 +210,80 @@ func (m *FirmwareManager) set(fn func()) {
 	markDirty()
 }
 
-// watchDrives prüft regelmäßig, welche Pico-Laufwerke angeschlossen sind.
+// watchDrives sucht nach Pico-Laufwerken (neuer Pico im BOOTSEL-Modus oder mit CircuitPython) –
+// aber nur, solange kein Dashboard verbunden ist: Jede Suche fragt alle Laufwerke ab.
+// Alle 2 s bei offenem Fenster, sonst alle 10 s; An-/Abstecken löst sofort eine Suche aus.
 func (m *FirmwareManager) watchDrives() {
 	key := ""
 	for {
-		cp, bs := scanDrives()
+		connected, _, _ := link.Connected()
+		m.mu.Lock()
+		req := m.driveReq
+		m.mu.Unlock()
+		var cp, bs []driveInfo
+		if !connected && !req && !background().NoDriveWatch {
+			stop := diag.Time("laufwerke.suche")
+			cp, bs = scanDrives()
+			stop()
+		}
 		k := fmt.Sprint(cp, bs)
-		if k != key {
+		if k != key && !req {
 			key = k
 			m.set(func() { m.circuitpy, m.bootsel = cp, bs })
 		}
-		time.Sleep(2 * time.Second)
+		wait := 10 * time.Second
+		if uiVisible() {
+			wait = 2 * time.Second
+		}
+		select {
+		case <-time.After(wait):
+		case <-m.scanKick:
+			time.Sleep(time.Second)
+		}
 	}
 }
+
+// ensureDrive liefert das Laufwerk CIRCUITPY. Firmware ab 2.9 blendet es aus; dann wird es per
+// DRIVE angefordert (das Dashboard startet dafür neu). opened = danach muss es mit REBOOT wieder zu.
+func (m *FirmwareManager) ensureDrive(wait time.Duration) (root string, opened bool) {
+	connected, _, rem := link.Connected()
+	if !connected || !rem.DriveHidden() {
+		return m.findCircuitPy(wait), false
+	}
+	log.Println("Laufwerk CIRCUITPY wird beim Dashboard angefordert")
+	diag.Addf("Laufwerk angefordert (DRIVE)")
+	m.mu.Lock()
+	m.driveReq = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.driveReq = false
+		m.mu.Unlock()
+	}()
+	link.Send("DRIVE")
+	root = m.findCircuitPy(25 * time.Second)
+	if root == "" {
+		return "", false
+	}
+	m.waitLink(15 * time.Second)
+	return root, true
+}
+
+// waitLink wartet, bis die serielle Verbindung (wieder) steht.
+func (m *FirmwareManager) waitLink(wait time.Duration) bool {
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		if ok, _, _ := link.Connected(); ok {
+			return true
+		}
+		link.Kick()
+		time.Sleep(500 * time.Millisecond)
+	}
+	return false
+}
+
+const driveHelp = "Das Laufwerk CIRCUITPY wurde nicht gefunden. Ist das Dashboard per USB verbunden? " +
+	"Notfalls beim Einstecken den Drehgeber-Taster gedrückt halten – dann erscheint das Laufwerk."
 
 func (m *FirmwareManager) findCircuitPy(wait time.Duration) string {
 	deadline := time.Now().Add(wait)
@@ -307,18 +380,18 @@ func (m *FirmwareManager) Update() {
 		m.st = FirmwareState{State: "updating", Bundled: bundledFirmware, Message: "Wird vorbereitet …"}
 	})
 
+	root, _ := m.ensureDrive(6 * time.Second)
 	connected, _, rem := link.Connected()
 	v2 := connected && rem.Proto >= 2
 	if v2 {
 		link.Send("UPDATING")
 		time.Sleep(300 * time.Millisecond)
 	}
-	root := m.findCircuitPy(6 * time.Second)
 	if root == "" {
 		if v2 {
 			link.Send("UPDATE_ABORT")
 		}
-		m.fail("Das Laufwerk CIRCUITPY wurde nicht gefunden. Ist das Dashboard per USB verbunden?")
+		m.fail(driveHelp)
 		return
 	}
 	last := -1
@@ -362,31 +435,58 @@ func (m *FirmwareManager) Update() {
 
 // syncSettings schreibt settings.toml, falls sie nicht zur App passt.
 func (m *FirmwareManager) syncSettings() {
-	root := m.findCircuitPy(3 * time.Second)
-	if root == "" {
-		return
-	}
-	var h Hardware
-	var d Display
-	withConfig(func(c *Config) { h, d = c.Hardware, c.Display }, false)
-	if changed, err := writeIfChanged(root, "settings.toml", []byte(settingsToml(h, d))); err != nil {
+	if err := m.writeSettings(false); err != nil {
 		log.Println("settings.toml:", err)
-	} else if changed {
-		log.Println("settings.toml aktualisiert")
 	}
 }
 
 // ApplyHardware schreibt die Pin-Belegung aufs Dashboard (das startet dabei neu).
-func (m *FirmwareManager) ApplyHardware() error {
-	root := m.findCircuitPy(3 * time.Second)
-	if root == "" {
-		return errors.New("Das Laufwerk CIRCUITPY wurde nicht gefunden")
-	}
+func (m *FirmwareManager) ApplyHardware() error { return m.writeSettings(true) }
+
+// writeSettings bringt settings.toml auf den Stand der App. Firmware ab 2.9 meldet die Kennung der
+// Datei im PONG – stimmt sie, wird das Laufwerk gar nicht erst geöffnet.
+func (m *FirmwareManager) writeSettings(explicit bool) error {
 	var h Hardware
 	var d Display
 	withConfig(func(c *Config) { h, d = c.Hardware, c.Display }, false)
-	_, err := writeIfChanged(root, "settings.toml", []byte(settingsToml(h, d)))
-	return err
+	want := []byte(settingsToml(h, d))
+	connected, _, rem := link.Connected()
+	if connected && rem.SettingsID != "" && rem.SettingsID == fnv1a(want) {
+		return nil
+	}
+	if !explicit && rem.DriveHidden() {
+		// automatisch nur einmal je Stand versuchen – sonst Neustart-Schleife, falls das Schreiben scheitert
+		m.mu.Lock()
+		tried := m.autoSync == string(want)
+		m.autoSync = string(want)
+		m.mu.Unlock()
+		if tried {
+			return nil
+		}
+	}
+	wait := 3 * time.Second
+	if !explicit {
+		wait = 0
+	}
+	root, opened := m.ensureDrive(wait)
+	if root == "" {
+		if explicit || rem.DriveHidden() {
+			return errors.New(driveHelp)
+		}
+		return nil
+	}
+	changed, err := writeIfChanged(root, "settings.toml", want)
+	if err != nil {
+		return err
+	}
+	if changed {
+		log.Println("settings.toml aktualisiert")
+	}
+	// neue Firmware lädt Dateien nicht mehr von selbst neu; geöffnetes Laufwerk wieder schließen
+	if ok, _, r := link.Connected(); ok && r.Proto >= 2 && (opened || (changed && r.Drive >= 0)) {
+		link.Send("REBOOT")
+	}
+	return nil
 }
 
 // ---------------- Neuen Pico einrichten ----------------

@@ -181,20 +181,53 @@ func (b *Bluetooth) run() {
 			log.Println("Bluetooth-Überwachung beendet:", r)
 		}
 	}()
-	guardBegin("bluetooth")
-	b.refresh()
-	guardEnd("bluetooth")
+	if !background().NoBluetooth {
+		guardBegin("bluetooth")
+		b.refresh()
+		guardEnd("bluetooth")
+	}
+	// Die Abfrage (gekoppelte Geräte, Geräteknoten, Audio-Endpunkte) ist die aufwendigste im Hintergrund:
+	// alle 5 s bei offenem Fenster, sonst alle 20 s, nach einem Verbinden/Trennen jede Sekunde.
 	for {
-		wait := 4 * time.Second
+		wait := 20 * time.Second
 		if len(b.pending) > 0 {
 			wait = time.Second
+		} else if uiVisible() {
+			wait = 5 * time.Second
 		}
 		select {
 		case f := <-b.cmds:
 			f()
 		case <-time.After(wait):
 		}
+		if background().NoBluetooth {
+			b.clear()
+			continue
+		}
+		stop := diag.Time("bluetooth.abfrage")
 		b.refresh()
+		stop()
+	}
+}
+
+// clear: Überwachung abgeschaltet – keine Geräte mehr melden.
+func (b *Bluetooth) clear() {
+	b.mu.Lock()
+	empty := BTState{Devices: []BTDevice{}}
+	changed := !b.state.equal(empty)
+	b.state = empty
+	cb := b.onChange
+	b.mu.Unlock()
+	if changed && cb != nil {
+		cb(empty)
+	}
+}
+
+// Kick: sofort neu abfragen (z. B. nach An-/Abstecken eines Geräts).
+func (b *Bluetooth) Kick() {
+	select {
+	case b.cmds <- func() {}:
+	default:
 	}
 }
 

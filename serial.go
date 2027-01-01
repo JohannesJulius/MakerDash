@@ -23,14 +23,20 @@ type Remote struct {
 	BootOK  bool
 	Display string // ab Firmware 2.6: "oled", "rund" oder "keins"; "" = ältere Firmware (immer OLED)
 	DispErr string // warum das Display nicht startete
+	// ab Firmware 2.9: Laufwerk CIRCUITPY sichtbar (1) oder ausgeblendet (0); -1 = ältere Firmware (immer sichtbar)
+	Drive      int
+	SettingsID string // FNV-1a von settings.toml auf dem Pico ("" = unbekannt)
 }
+
+// DriveHidden: Firmware blendet das Laufwerk aus und öffnet es nur auf Anfrage (Befehl DRIVE).
+func (r Remote) DriveHidden() bool { return r.Drive == 0 }
 
 func parsePong(s string) (Remote, bool) {
 	f := strings.Split(s, "\t")
 	if len(f) < 2 || f[0] != "PONG" || f[1] != "DASH" {
 		return Remote{}, false
 	}
-	r := Remote{Proto: 1, Version: "1.0.0", BootOK: true}
+	r := Remote{Proto: 1, Version: "1.0.0", BootOK: true, Drive: -1}
 	if len(f) > 2 {
 		if p, err := strconv.Atoi(f[2]); err == nil {
 			r.Proto = p
@@ -48,6 +54,16 @@ func parsePong(s string) (Remote, bool) {
 	if len(f) > 6 {
 		r.DispErr = f[6]
 	}
+	if len(f) > 8 {
+		if f[7] == "0" {
+			r.Drive = 0
+		} else {
+			r.Drive = 1
+		}
+		if f[8] != "-" {
+			r.SettingsID = f[8]
+		}
+	}
 	return r, true
 }
 
@@ -60,9 +76,18 @@ type Link struct {
 	onConnect func(Remote)
 	onStatus  func(connected bool, port string)
 	logged    map[string]bool
+	kick      chan struct{}
 }
 
-func NewLinkDeferred() *Link { return &Link{logged: map[string]bool{}} }
+func NewLinkDeferred() *Link { return &Link{logged: map[string]bool{}, kick: make(chan struct{}, 1)} }
+
+// Kick: Geräte wurden an- oder abgesteckt (WM_DEVICECHANGE) – sofort wieder nach dem Dashboard suchen.
+func (l *Link) Kick() {
+	select {
+	case l.kick <- struct{}{}:
+	default:
+	}
+}
 
 func (l *Link) Start(onLine func(string), onConnect func(Remote), onStatus func(bool, string)) {
 	l.onLine, l.onConnect, l.onStatus = onLine, onConnect, onStatus
@@ -82,8 +107,13 @@ func (l *Link) Send(line string) {
 	if p == nil {
 		return
 	}
-	if _, err := p.Write([]byte(line + "\n")); err != nil {
+	stop := diag.Time("serial.write")
+	_, err := p.Write([]byte(line + "\n"))
+	stop()
+	diag.CountTx()
+	if err != nil {
 		log.Println("Senden:", err)
+		diag.Addf("Senden fehlgeschlagen: %v", err)
 		p.Close()
 	}
 }
@@ -109,17 +139,27 @@ func candidatePorts() []string {
 	return res
 }
 
+// run sucht das Dashboard nur, solange keins verbunden ist – mit wachsender Pause (1,5 s bis 15 s),
+// damit ein fehlendes Dashboard nicht alle paar Sekunden eine Geräte-Aufzählung auslöst. An- und
+// Abstecken (WM_DEVICECHANGE) setzt die Pause zurück.
 func (l *Link) run() {
+	wait := backoff{min: 1500 * time.Millisecond, max: 15 * time.Second}
 	for {
-		for _, name := range candidatePorts() {
+		stop := diag.Time("serial.suche")
+		ports := candidatePorts()
+		stop()
+		for _, name := range ports {
 			c, rem, err := handshake(name)
 			if err != nil {
 				if !l.logged[name] {
 					log.Printf("%s: %v", name, err)
 					l.logged[name] = true
 				}
+				diag.Addf("%s: %v", name, err)
 				continue
 			}
+			wait.Reset()
+			diag.Addf("USB verbunden: %s (Firmware %s, Laufwerk %d)", name, rem.Version, rem.Drive)
 			l.logged = map[string]bool{}
 			l.mu.Lock()
 			l.port = c.port
@@ -136,10 +176,23 @@ func (l *Link) run() {
 			l.mu.Unlock()
 			c.port.Close()
 			log.Println("Getrennt:", name)
+			diag.Addf("USB getrennt: %s", name)
 			l.onStatus(false, "")
+			wait.Reset()
 			break
 		}
-		time.Sleep(1500 * time.Millisecond)
+		l.mu.Lock()
+		connected := l.port != nil
+		l.mu.Unlock()
+		if connected {
+			continue
+		}
+		select {
+		case <-time.After(wait.Next()):
+		case <-l.kick:
+			wait.Reset()
+			time.Sleep(700 * time.Millisecond) // Windows braucht kurz, bis der COM-Port bereit ist
+		}
 	}
 }
 
@@ -156,15 +209,22 @@ func newConn(p *comPort) *conn {
 		defer p.release()
 		buf := make([]byte, 1024)
 		var line []byte
+		lastData := time.Now()
 		for !p.isClosed() {
 			n, err := p.Read(buf)
 			if err != nil {
 				return
 			}
 			if n == 0 {
-				time.Sleep(8 * time.Millisecond)
+				// kurz nach Daten schnell nachsehen (Fader bewegt sich), sonst gemächlicher
+				if time.Since(lastData) < 2*time.Second {
+					time.Sleep(8 * time.Millisecond)
+				} else {
+					time.Sleep(20 * time.Millisecond)
+				}
 				continue
 			}
+			lastData = time.Now()
 			for _, b := range buf[:n] {
 				if b == '\n' {
 					s := strings.TrimRight(string(line), "\r")
@@ -224,6 +284,7 @@ func (l *Link) serve(c *conn) {
 				return
 			}
 			lastRx = time.Now()
+			diag.CountRx()
 			if r, ok := parsePong(s); ok {
 				// Firmware wurde ohne USB-Neuverbindung neu gestartet (z. B. nach einem Update)
 				l.mu.Lock()
@@ -236,13 +297,24 @@ func (l *Link) serve(c *conn) {
 				}
 				continue
 			}
+			if strings.HasPrefix(s, "STATS\t") {
+				if f := strings.Split(s, "\t"); len(f) >= 5 {
+					diag.Addf("Dashboard (letzte 3 s): längste Schleife %s ms, Schleifen über 20 ms %s, gesendet %s, empfangen %s",
+						f[1], f[2], f[3], f[4])
+				}
+				continue
+			}
 			l.onLine(s)
 		case <-ping.C:
 			if time.Since(lastRx) > 10*time.Second {
 				log.Println("Keine Antwort mehr vom Dashboard")
 				return
 			}
-			if _, err := c.port.Write([]byte("PING\n")); err != nil {
+			msg := "PING\n"
+			if diag.Enabled() {
+				msg += "STATS\n" // Firmware ab 2.9 antwortet mit Schleifenzeiten
+			}
+			if _, err := c.port.Write([]byte(msg)); err != nil {
 				return
 			}
 		}

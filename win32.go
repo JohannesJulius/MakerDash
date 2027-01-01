@@ -60,6 +60,7 @@ const (
 	wmDestroy         = 0x0002
 	wmSize            = 0x0005
 	wmClose           = 0x0010
+	wmDeviceChange    = 0x0219
 	wmGetMinMaxInfo   = 0x0024
 	wmCommand         = 0x0111
 	wmSetIcon         = 0x0080

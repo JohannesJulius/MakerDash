@@ -124,8 +124,16 @@ func softPump() {
 	for {
 		time.Sleep(400 * time.Millisecond)
 		foregroundApp() // merkt sich das letzte fremde Programm im Vordergrund (Ziel "Aktives Fenster")
+		bg := background()
 		if dashboardConnected() {
-			pickupWatch()
+			if !bg.NoPickup {
+				stop := diag.Time("abholen.pruefen")
+				pickupWatch()
+				stop()
+			}
+			continue
+		}
+		if bg.NoSoftMode {
 			continue
 		}
 		lv := audio.Levels()
@@ -192,4 +200,11 @@ func softStatus(connected bool) {
 		softMu.Unlock()
 		toast("info", "Dashboard getrennt. Du regelst die Lautstärken jetzt in der App (Übersicht).")
 	}()
+}
+
+// diagPump schreibt im Diagnose-Modus einmal pro Sekunde die Nachrichtenzahl in den Speicher-Log.
+func diagPump() {
+	for range time.Tick(time.Second) {
+		diag.Tick()
+	}
 }

@@ -88,10 +88,30 @@ type Config struct {
 	Display  Display  `json:"display"`
 	Mix      MixCfg   `json:"mix"`
 
+	Background BackgroundCfg `json:"background"`
+	Debug      bool          `json:"debug,omitempty"` // Diagnose aufzeichnen (nur im Speicher)
+
 	NoAutoUpdateCheck bool   `json:"noAutoUpdateCheck,omitempty"`
 	NoAutoFirmware    bool   `json:"noAutoFirmware,omitempty"`
 	UpdateRepo        string `json:"updateRepo,omitempty"` // überschreibt die eingebaute Quelle
 	SetupDone         bool   `json:"setupDone,omitempty"`
+}
+
+// BackgroundCfg: Hintergrundaufgaben einzeln abschaltbar (zum Eingrenzen von Problemen).
+// Alle Felder verneint, damit ältere Einstellungen "alles an" bedeuten.
+type BackgroundCfg struct {
+	NoBluetooth  bool `json:"noBluetooth,omitempty"`  // Bluetooth-Geräte überwachen
+	NoAppWatch   bool `json:"noAppWatch,omitempty"`   // Programmliste laufend aktualisieren
+	NoPickup     bool `json:"noPickup,omitempty"`     // am PC verstellte Lautstärken erkennen (Abholen)
+	NoSoftMode   bool `json:"noSoftMode,omitempty"`   // Software-Modus ohne Dashboard
+	NoDriveWatch bool `json:"noDriveWatch,omitempty"` // nach Pico-Laufwerken suchen, solange keins verbunden ist
+}
+
+// background liefert die aktuellen Schalter.
+func background() BackgroundCfg {
+	var b BackgroundCfg
+	withConfig(func(c *Config) { b = c.Background }, false)
+	return b
 }
 
 const configVersion = 2

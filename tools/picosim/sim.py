@@ -54,7 +54,16 @@ sys.path.insert(0, _FWDIR)
 # Dateien, die die Firmware vom CIRCUITPY-Laufwerk liest, aus firmware/ liefern
 import builtins as _bi
 _open = _bi.open
+# Dateien auf CIRCUITPY: SIM_FILES[<Pfad>] = Inhalt (str/bytes) simuliert z. B. boot_out.txt, settings.toml
+SIM_FILES = {}
 def _fw_open(p, *a, **k):
+    if isinstance(p, str) and p in SIM_FILES:
+        import io
+        inhalt = SIM_FILES[p]
+        modus = a[0] if a else k.get("mode", "r")
+        if "b" in modus:
+            return io.BytesIO(inhalt.encode() if isinstance(inhalt, str) else inhalt)
+        return io.StringIO(inhalt if isinstance(inhalt, str) else inhalt.decode())
     if isinstance(p, str) and p in ("/ring.bin",):
         p = os.path.join(_FWDIR, p.lstrip("/"))
     return _open(p, *a, **k)
@@ -187,6 +196,8 @@ mc = types.ModuleType("microcontroller")
 class Reset(Exception): pass
 def _reset(): raise Reset()
 mc.reset = _reset; sys.modules["microcontroller"] = mc
+mc.nvm = bytearray(16)         # wie microcontroller.nvm (Merker für boot.py)
+mc.nvm[0] = 0xB2               # "Neustart für neue boot.py schon versucht" – sonst startet die Sim gleich neu
 import os as _os
 ENV = {}
 _real_getenv = _os.getenv
