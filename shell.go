@@ -225,6 +225,20 @@ func quitApp() {
 
 func msgWndProc(hwnd, m, w, l uintptr) uintptr {
 	switch uint32(m) {
+	case wmDeviceChange:
+		// Gerät an-/abgesteckt: statt ständig nachzusehen, erst jetzt suchen (nichts blockiert hier)
+		diag.Addf("WM_DEVICECHANGE 0x%04x", w)
+		if link != nil {
+			link.Kick()
+		}
+		firmware.KickScan()
+		if audio != nil {
+			audio.RefreshNow()
+		}
+		if bt != nil {
+			bt.Kick()
+		}
+		return 1
 	case wmAppDispatch:
 		runQueue()
 		return 0

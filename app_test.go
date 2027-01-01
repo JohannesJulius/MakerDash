@@ -243,6 +243,31 @@ func TestPongDisplay(t *testing.T) {
 	}
 }
 
+func TestPongLaufwerk(t *testing.T) {
+	r, _ := parsePong("PONG\tDASH\t2\t2.9.0\t1\trund\t\t0\t1a2b3c4d")
+	if !r.DriveHidden() || r.SettingsID != "1a2b3c4d" {
+		t.Fatalf("%+v", r)
+	}
+	r, _ = parsePong("PONG\tDASH\t2\t2.9.0\t1\toled\t\t1\t-")
+	if r.DriveHidden() || r.Drive != 1 || r.SettingsID != "" {
+		t.Fatalf("%+v", r)
+	}
+	r, _ = parsePong("PONG\tDASH\t2\t2.8.0\t1\toled\t") // ältere Firmware: Laufwerk immer sichtbar
+	if r.DriveHidden() || r.Drive != -1 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// Die App vergleicht settings.toml über die Kennung – sie muss zum Inhalt passen, den die App schreibt.
+func TestSettingsKennung(t *testing.T) {
+	h := defaultHardware()
+	a := fnv1a([]byte(settingsToml(h, Display{Brightness: 80})))
+	h.Display = "rund"
+	if a == fnv1a([]byte(settingsToml(h, Display{Brightness: 80}))) {
+		t.Fatal("Kennung ändert sich nicht mit dem Inhalt")
+	}
+}
+
 // go:embed lässt ohne "all:" Dateien weg, die mit "_" beginnen – dann fehlt
 // adafruit_display_text/__init__.py (LabelBase) auf einem neuen Pico.
 func TestFirmwareEnthaeltInit(t *testing.T) {

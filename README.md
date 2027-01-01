@@ -24,6 +24,8 @@ Raspberry Pi Pico 2 steuern Systemlautstärke, Mikrofon und einzelne Programme u
 - **Display:** Start-Animation, Lautstärke-Anzeige, Bildschirmschoner
 - **App:** ruhige, klare Oberfläche, Live-Anzeige, Umbenennen/Ausblenden von Programmen und Geräten
 - **Firmware-Verwaltung:** Die App spielt die Pico-Software selbst auf und aktualisiert sie
+- **Laufwerk CIRCUITPY** ist im Alltag ausgeblendet (Windows fragt Wechsellaufwerke ständig ab); die App öffnet es für Updates selbst. Von Hand: beim Einstecken den Drehgeber-Taster gedrückt halten
+- **Fehlersuche:** Hintergrundaufgaben einzeln abschaltbar, Diagnose-Modus (Arbeitsspeicher, „Diagnose speichern“)
 - **Automatische Updates** über GitHub Releases
 
 ## Installation

@@ -455,6 +455,15 @@ kbd{background:var(--raised);border:1px solid var(--line2);border-radius:4px;pad
         <div class="row"><div class="lbl"><b>Verbindung</b><small>Normalerweise automatisch. Nur ändern, wenn das Dashboard nicht gefunden wird.</small></div><input class="inp" id="port" style="width:160px" placeholder="Automatisch"></div>
       </div>
       <div class="card mt">
+        <h3>Hintergrundaufgaben</h3><p class="sub">Was MakerDash nebenbei erledigt. Zum Eingrenzen von Problemen (z. B. Ruckler in Spielen) einzeln abschaltbar.</p>
+        <div id="bgBox"></div>
+      </div>
+      <div class="card mt">
+        <h3>Diagnose</h3>
+        <div class="row"><div class="lbl"><b>Diagnose aufzeichnen</b><small>Merkt sich USB-Verbindungen, Nachrichten pro Sekunde und Arbeitsschritte über 5 ms – nur im Arbeitsspeicher.</small></div><label class="tg"><input type="checkbox" id="dbg"><span></span></label></div>
+        <div class="row"><div class="lbl"><b>Diagnose speichern</b><small>Schreibt die Aufzeichnung als diagnose.txt in den Protokoll-Ordner.</small></div><button class="btn small" id="dbgSave">Speichern</button></div>
+      </div>
+      <div class="card mt">
         <h3>Hilfe</h3>
         <div class="row"><div class="lbl"><b>Einrichtung erneut starten</b><small>Führt noch einmal durch Anschließen und Test der Fader.</small></div><button class="btn small" id="reSetup">Einrichtung starten</button></div>
         <div class="row"><div class="lbl"><b>Protokolle</b><small>Öffnet den Ordner mit Log-Datei und Einstellungen im Explorer.</small></div><button class="btn small" id="logs">Ordner öffnen</button></div>
@@ -1097,7 +1106,24 @@ $("#autoUpd").addEventListener("change", e => send("setAutoUpdate", {on: e.targe
 $("#repo").addEventListener("change", e => send("setUpdateRepo", {value: e.target.value}));
 
 // ---------- Einstellungen ----------
+const BG_ITEMS = [
+  ["bluetooth", "Bluetooth-Geräte überwachen", "Liste und Akkustand für das Menü „Bluetooth“ (alle 20 s, bei offenem Fenster alle 5 s)."],
+  ["appWatch", "Programmliste laufend aktualisieren", "Erkennt neue Programme nach wenigen Sekunden. Aus: nur alle 30 s."],
+  ["pickup", "Am PC verstellte Lautstärke erkennen", "Fader erst abholen, wenn die Lautstärke z. B. mit den Lautstärketasten geändert wurde."],
+  ["softMode", "Software-Modus ohne Dashboard", "Regler in der App folgen den Windows-Lautstärken, solange kein Dashboard steckt."],
+  ["driveWatch", "Neuen Pico erkennen", "Sucht nach Pico-Laufwerken, solange kein Dashboard verbunden ist (für die Einrichtung)."],
+];
+function renderBackground() {
+  const bg = S.config.background || {};
+  patch($("#bgBox"), BG_ITEMS.map(([k, t, d]) => `<div class="row"><div class="lbl"><b>${t}</b><small>${d}</small></div><label class="tg"><input type="checkbox" data-bg="${k}" ${bg[k] !== false ? "checked" : ""}><span></span></label></div>`).join(""));
+  $("#dbg").checked = !!S.config.debug;
+}
+$("#bgBox").dataset.patch = 1;
+$("#bgBox").addEventListener("change", e => { const k = e.target.dataset.bg; if (k) send("setBackground", {key: k, on: e.target.checked}); });
+$("#dbg").addEventListener("change", e => send("setDebug", {on: e.target.checked}));
+$("#dbgSave").addEventListener("click", () => send("saveDiag"));
 function renderSettings() {
+  renderBackground();
   $("#auto").checked = S.config.autostart;
   if (document.activeElement !== $("#port")) $("#port").value = S.config.port || "";
   $("#about").textContent = `MakerDash ${S.app.version}, Firmware ${S.firmware.bundled}, CircuitPython ${S.cpVersion}`;
@@ -1231,7 +1257,8 @@ if (!hasBridge) {
     inputs: [{key: "i1", name: "Mikrofon", full: "Mikrofon (Shure MV7)", alias: "MV7", hidden: false, active: true, isDefault: true}, {key: "i2", name: "Headset-Mikrofon", full: "Headset-Mikrofon (Arctis Nova 7)", alias: "", hidden: false, active: true}],
     config: {fader1: "master", fader2: "boost", hardware: {fader1: "GP28", fader2: "GP27", fader3: "GP26", invert: "000", encA: "GP10", encB: "GP11", encSW: "GP12", encDivisor: 4, encReverse: false, sda: "GP4", scl: "GP5",
       display: "auto", tftSck: "GP18", tftMosi: "GP19", tftCs: "GP17", tftDc: "GP16", tftRst: "GP20", tftBl: "GP21", tftRotation: 0},
-             display: {brightness: 80, saver: 300, overlay: true, animation: true}, autostart: true, autoUpdate: true, autoFirmware: true, port: "", setupDone: true, updateRepo: ""},
+             display: {brightness: 80, saver: 300, overlay: true, animation: true}, autostart: true, autoUpdate: true, autoFirmware: true, port: "", setupDone: true, updateRepo: "",
+             background: {bluetooth: true, appWatch: true, pickup: true, softMode: true, driveWatch: true}, debug: false},
     mix: {enabled: true, source: "spotify.exe", sourceLabel: "Spotify", appVol: 70, micVol: 135, boostMax: 300, boostFader: true, micId: "", micName: "Mikrofon (Shure MV7)",
           mics: [{key: "i1", name: "Mikrofon", full: "Mikrofon (Shure MV7)"}, {key: "i2", name: "Headset-Mikrofon", full: "Headset-Mikrofon (Arctis Nova 7)"}],
           cable: true, cablePlay: "CABLE Input (VB-Audio Virtual Cable)", cableRec: "CABLE Output (VB-Audio Virtual Cable)", cableRecId: "i9", outIsCable: false, inIsCable: false, supported: true,

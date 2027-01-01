@@ -5,9 +5,9 @@
 # Die Anzeige steckt in anzeige_oled.py (0,96"-OLED) bzw. anzeige_rund.py (1,28"-Rund-TFT);
 # welches Display angeschlossen ist, erkennt die Firmware beim Start selbst.
 
-FW_VERSION = "2.8.0"
+FW_VERSION = "2.9.0"
 PROTO = 2
-BOOT_MARKER = "DASHBOOT 2"
+BOOT_MARKER = "DASHBOOT 3"
 
 import math
 import time
@@ -58,24 +58,66 @@ if ser is not None:
     ser.write_timeout = 0.05
 
 
+# Diagnose (Befehl STATS): langsamste Schleife [s], Schleifen > 20 ms, gesendete / empfangene Zeilen
+statistik = [0.0, 0, 0, 0]
+
+
 def senden(zeile):
     if ser is None or not ser.connected:
-        return
+        return                          # App nicht offen: nichts über USB schicken
     try:
         ser.write((zeile + "\n").encode("utf-8"))
+        statistik[2] += 1
     except Exception:
         pass
 
 
-def boot_ok():
+def boot_text():
     try:
         with open("/boot_out.txt") as f:
-            return BOOT_MARKER in f.read()
+            return f.read()
     except OSError:
-        return False
+        return ""
 
 
-BOOT_OK = boot_ok()
+_boot = boot_text()
+BOOT_OK = BOOT_MARKER in _boot
+# Ist das Laufwerk CIRCUITPY gerade für Windows sichtbar? (boot.py blendet es sonst aus)
+#   "APP" = für ein Update angefordert, "TASTE" = beim Einstecken gedrückt, "FEHLER"/"ALT" = sichtbar
+if not BOOT_OK:
+    LAUFWERK = "ALT"
+elif "LAUFWERK APP" in _boot:
+    LAUFWERK = "APP"
+elif "LAUFWERK TASTE" in _boot:
+    LAUFWERK = "TASTE"
+elif "LAUFWERK FEHLER" in _boot:
+    LAUFWERK = "FEHLER"
+else:
+    LAUFWERK = ""
+del _boot
+
+# Kein automatischer Neustart, wenn sich Dateien ändern (Windows legt auf Wechsellaufwerken gern
+# eigene Dateien an, z. B. "System Volume Information") – nach einem Update startet die App neu.
+try:
+    supervisor.runtime.autoreload = False
+except Exception:
+    pass
+
+
+def settings_kennung():
+    """FNV-1a (32 Bit) über settings.toml – die App vergleicht damit, ohne das Laufwerk zu öffnen."""
+    h = 0x811C9DC5
+    try:
+        with open("/settings.toml", "rb") as f:
+            daten = f.read()
+    except OSError:
+        return "-"
+    for b in daten:
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return "%08x" % h
+
+
+SETTINGS_KENNUNG = settings_kennung()
 
 
 def boot_pruefen():
@@ -503,8 +545,23 @@ def taster_gedrueckt():
                 break
 
 
+FADER_ABSTAND = 0.02         # höchstens 50 Fader-Werte pro Sekunde und Fader an den PC
+fader_gesendet = [0.0, 0.0, 0.0]
+fader_offen = [None, None, None]
+
+
 def fader_senden(i, wert):
+    fader_gesendet[i] = time.monotonic()
+    fader_offen[i] = None
     senden("F\t%d\t%d" % (i + 1, wert))
+
+
+def fader_melden(i, wert):
+    """Wie fader_senden, aber gebremst: zu schnelle Werte warten kurz, der letzte geht immer raus."""
+    if time.monotonic() - fader_gesendet[i] >= FADER_ABSTAND:
+        fader_senden(i, wert)
+    else:
+        fader_offen[i] = wert
 
 
 def cfg_anwenden(teile):
@@ -529,13 +586,36 @@ def zeile_verarbeiten(zeile):
     global namen, skala, update_laeuft, mute_an, mute_name, mute_bekannt
     global mix_bereit, mix_quellen, mix_idx, bt_geraete
     letzte_rx = time.monotonic()
+    statistik[3] += 1
     teile = zeile.split("\t")
     befehl = teile[0]
     if befehl == "PING":
-        # ab Firmware 2.6 zusätzlich: Display (oled, rund, keins) und ggf. der Fehler beim Starten
-        senden("PONG\tDASH\t%d\t%s\t%d\t%s\t%s" % (PROTO, FW_VERSION, 1 if BOOT_OK else 0, ui.ART,
-                                                    ANZEIGE_FEHLER.replace("\t", " ")[:120]))
+        # ab Firmware 2.6 zusätzlich: Display (oled, rund, keins) und ggf. der Fehler beim Starten,
+        # ab 2.9: Laufwerk sichtbar (1) / ausgeblendet (0) und die Kennung von settings.toml
+        senden("PONG\tDASH\t%d\t%s\t%d\t%s\t%s\t%d\t%s" % (
+            PROTO, FW_VERSION, 1 if BOOT_OK else 0, ui.ART, ANZEIGE_FEHLER.replace("\t", " ")[:120],
+            1 if LAUFWERK else 0, SETTINGS_KENNUNG))
         return
+    if befehl == "STATS":
+        # ab 2.9: Diagnose für die App – langsamste Schleife, Schleifen über 20 ms, gesendete Zeilen
+        senden("STATS\t%d\t%d\t%d\t%d" % (int(statistik[0] * 1000), statistik[1], statistik[2],
+                                              statistik[3]))
+        statistik[0] = 0.0
+        statistik[1] = statistik[2] = statistik[3] = 0
+        return
+    if befehl == "DRIVE":
+        # ab 2.9: Laufwerk für die App sichtbar machen (Update, Einstellungen) – gilt bis zum nächsten Start
+        if LAUFWERK:
+            senden("DRIVE\t1")
+            return
+        ui.update_text("Laufwerk ...")
+        try:
+            microcontroller.nvm[1] = 0xD1
+        except Exception:
+            senden("DRIVE\t0")
+            return
+        time.sleep(0.2)
+        microcontroller.reset()
     if befehl == "SYNC":
         for i in range(3):
             if sperre[i]:
@@ -614,10 +694,6 @@ def zeile_verarbeiten(zeile):
         return
     elif befehl == "UPDATING":
         update_laeuft = True
-        try:
-            supervisor.runtime.autoreload = False
-        except Exception:
-            pass
         aufwachen()
         ui.update_fortschritt(0)
         bild_zeigen()
@@ -630,10 +706,6 @@ def zeile_verarbeiten(zeile):
         return
     elif befehl == "UPDATE_ABORT":
         update_laeuft = False
-        try:
-            supervisor.runtime.autoreload = True
-        except Exception:
-            pass
         bild_zeigen()
         return
     elif befehl == "REBOOT":
@@ -673,6 +745,8 @@ def empfangen():
 gehe_zu("START")
 war_pc_da = False
 
+laufwerk_seit = time.monotonic()
+
 # ======================= Hauptschleife =======================
 while True:
     jetzt = time.monotonic()
@@ -691,9 +765,11 @@ while True:
                 abhol_anzeige(i)              # Richtung (hoch/runter) kann sich umdrehen
             continue
         if v is not None:
-            fader_senden(i, v)
+            fader_melden(i, v)
             if ansicht == "start":
                 fader_werte()
+        elif fader_offen[i] is not None and jetzt - fader_gesendet[i] >= FADER_ABSTAND:
+            fader_senden(i, fader_offen[i])
 
     # Encoder drehen
     pos = encoder.position
@@ -768,4 +844,16 @@ while True:
     elif schlaeft and not update_laeuft:
         aufwachen()                            # Schoner wurde in der App ausgeschaltet
 
+    # Für ein Update geöffnetes Laufwerk nicht ewig offen lassen (App abgestürzt o. Ä.)
+    if LAUFWERK == "APP":
+        if update_laeuft:
+            laufwerk_seit = jetzt
+        elif jetzt - laufwerk_seit > 600:
+            microcontroller.reset()
+
+    dauer = time.monotonic() - jetzt
+    if dauer > statistik[0]:
+        statistik[0] = dauer
+    if dauer > 0.02:
+        statistik[1] += 1
     time.sleep(0.005)

@@ -92,6 +92,8 @@ func main() {
 		startBluetooth()
 	}
 	go softPump()
+	withConfig(func(c *Config) { diag.SetEnabled(c.Debug || debugLog) }, false)
+	go diagPump()
 	link.Start(handleLine, onConnect, onStatus)
 	go uiPump()
 	go firmware.watchDrives()

@@ -205,17 +205,104 @@ func (a *Audio) run() {
 		time.Sleep(3 * time.Second)
 	}
 	a.refresh()
+	// Alle 1,5 s nur die Lautstärken aus den gemerkten Objekten lesen (wenige, schnelle Aufrufe).
+	// Geräte, Programme und Sitzungen werden seltener neu aufgezählt: alle 6 s, mit ausgeschalteter
+	// „Programmliste laufend aktualisieren“ alle 30 s, und sofort bei An-/Abstecken von Geräten.
 	tick := time.NewTicker(1500 * time.Millisecond)
+	n := 0
 	for {
 		select {
 		case <-tick.C:
-			a.refresh()
+			n++
+			every := 4
+			if background().NoAppWatch {
+				every = 20
+			}
+			if n%every == 0 {
+				a.refresh()
+			} else {
+				a.refreshLevels()
+			}
 		case f := <-a.cmds:
 			f()
 		case <-a.wake:
+			stop := diag.Time("audio.stellen")
 			a.applyPending()
+			stop()
 		}
 	}
+}
+
+// refreshLevels liest nur Lautstärken und Stummschaltung neu – ohne Geräte und Sitzungen aufzuzählen.
+// Hat sich das Standardgerät geändert, folgt eine vollständige Aktualisierung.
+func (a *Audio) refreshLevels() {
+	defer diag.Time("audio.pegel")()
+	a.mu.Lock()
+	defOut, defIn := a.state.DefaultOut, a.state.DefaultIn
+	a.mu.Unlock()
+	if d, err := a.enum.Default(eRender, eMultimedia); err == nil {
+		id := d.ID()
+		d.Release()
+		if id != defOut {
+			a.refresh()
+			return
+		}
+	}
+	if d, err := a.enum.Default(eCapture, eConsole); err == nil {
+		id := d.ID()
+		d.Release()
+		if id != defIn {
+			a.refresh()
+			return
+		}
+	}
+	levels, muted := a.readLevels()
+	a.mu.Lock()
+	a.levels = levels
+	st := a.state
+	st.Muted = muted
+	changed := !a.state.equal(st)
+	a.state = st
+	a.mu.Unlock()
+	if changed && a.onChange != nil {
+		a.onChange(st)
+	}
+}
+
+// readLevels liest Lautstärken und Stummschaltung aus den gemerkten Endpunkten und Sitzungen.
+func (a *Audio) readLevels() (map[string]float32, map[string]bool) {
+	muted := map[string]bool{}
+	if endpointMuted(a.master) {
+		muted["master"] = true
+	}
+	if endpointMuted(a.mic) {
+		muted["mic"] = true
+	}
+	for key, list := range a.sessions {
+		if len(list) > 0 {
+			var m int32
+			list[0].vol.call(6, ptr(&m)) // ISimpleAudioVolume::GetMute
+			if m != 0 {
+				muted["app:"+key] = true
+			}
+		}
+	}
+	levels := map[string]float32{}
+	if v, ok := endpointLevel(a.master); ok {
+		levels["master"] = v
+	}
+	if v, ok := endpointLevel(a.mic); ok {
+		levels["mic"] = v
+	}
+	for key, list := range a.sessions {
+		for _, s := range list {
+			var v float32
+			if hr := s.vol.call(4, ptr(&v)); int32(hr) >= 0 && (v > levels["app:"+key] || len(list) == 1) { // ISimpleAudioVolume::GetMasterVolume
+				levels["app:"+key] = v
+			}
+		}
+	}
+	return levels, muted
 }
 
 func (a *Audio) applyPending() {
@@ -294,10 +381,17 @@ func foregroundApp() string {
 	if pid == ownPid {
 		return lastForeground()
 	}
+	fgMu.Lock()
+	if pid == fgPid && fgLast != "" {
+		k := fgLast
+		fgMu.Unlock()
+		return k // gleiches Fenster wie zuletzt: Prozess nicht erneut öffnen
+	}
+	fgMu.Unlock()
 	k := processInfo(pid).Key
 	if k != "" {
 		fgMu.Lock()
-		fgLast = k
+		fgLast, fgPid = k, pid
 		fgMu.Unlock()
 	}
 	return k
@@ -306,6 +400,7 @@ func foregroundApp() string {
 var (
 	fgMu   sync.Mutex
 	fgLast string
+	fgPid  uint32
 )
 
 func lastForeground() string {
@@ -315,6 +410,7 @@ func lastForeground() string {
 }
 
 func (a *Audio) refresh() {
+	defer diag.Time("audio.aufzaehlen")()
 	// Endpunkt-Lautstärken für Master und Mikro neu holen
 	a.master.Release()
 	a.master = 0
@@ -410,37 +506,7 @@ func (a *Audio) refresh() {
 	sort.Slice(apps, func(i, j int) bool { return strings.ToLower(apps[i].Name) < strings.ToLower(apps[j].Name) })
 	sort.Slice(outs, func(i, j int) bool { return outs[i].Friendly < outs[j].Friendly })
 
-	muted := map[string]bool{}
-	if endpointMuted(a.master) {
-		muted["master"] = true
-	}
-	if endpointMuted(a.mic) {
-		muted["mic"] = true
-	}
-	for key, list := range a.sessions {
-		if len(list) > 0 {
-			var m int32
-			list[0].vol.call(6, ptr(&m)) // ISimpleAudioVolume::GetMute
-			if m != 0 {
-				muted["app:"+key] = true
-			}
-		}
-	}
-	levels := map[string]float32{}
-	if v, ok := endpointLevel(a.master); ok {
-		levels["master"] = v
-	}
-	if v, ok := endpointLevel(a.mic); ok {
-		levels["mic"] = v
-	}
-	for key, list := range a.sessions {
-		for _, s := range list {
-			var v float32
-			if hr := s.vol.call(4, ptr(&v)); int32(hr) >= 0 && (v > levels["app:"+key] || len(list) == 1) { // ISimpleAudioVolume::GetMasterVolume
-				levels["app:"+key] = v
-			}
-		}
-	}
+	levels, muted := a.readLevels()
 	st := AudioState{Apps: apps, Outputs: outs, DefaultOut: defOut, Inputs: ins, DefaultIn: defIn, Muted: muted}
 	a.mu.Lock()
 	a.levels = levels

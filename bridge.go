@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -36,17 +38,21 @@ func toast(kind, text string) {
 
 // uiPump schickt Zustand (max. 10×/s) und Fader-Pegel (max. 30×/s) an die Oberfläche.
 func uiPump() {
-	t := time.NewTicker(33 * time.Millisecond)
+	// Fenster zu (nur Tray): nichts zeichnen, nur 4×/s nachsehen, ob es wieder offen ist
 	n := 0
-	for range t.C {
-		n++
+	for {
 		if !uiVisible() {
+			time.Sleep(250 * time.Millisecond)
 			continue
 		}
+		time.Sleep(33 * time.Millisecond)
+		n++
 		if n%3 == 0 && stateDirty.Swap(false) {
+			stop := diag.Time("oberflaeche.zustand")
 			if data, err := json.Marshal(buildState()); err == nil {
 				evalJS("window.__app&&window.__app.state(" + string(data) + ")")
 			}
+			stop()
 		}
 		if n%2 == 0 && mixer != nil {
 			// Pegel des Mikro-Mix (15×/s), solange er läuft – danach einmal auf null
@@ -141,6 +147,9 @@ type uiState struct {
 		Port         string   `json:"port"`
 		SetupDone    bool     `json:"setupDone"`
 		UpdateRepo   string   `json:"updateRepo"`
+		// Hintergrundaufgaben (true = an) und Diagnose
+		Background map[string]bool `json:"background"`
+		Debug      bool            `json:"debug"`
 	} `json:"config"`
 	Update    UpdateState `json:"update"`
 	Pins      []string    `json:"pins"`
@@ -239,6 +248,12 @@ func buildState() uiState {
 		s.Config.Port = c.Port
 		s.Config.SetupDone = c.SetupDone
 		s.Config.UpdateRepo = c.UpdateRepo
+		b := c.Background
+		s.Config.Background = map[string]bool{
+			"bluetooth": !b.NoBluetooth, "appWatch": !b.NoAppWatch, "pickup": !b.NoPickup,
+			"softMode": !b.NoSoftMode, "driveWatch": !b.NoDriveWatch,
+		}
+		s.Config.Debug = diag.Enabled()
 
 		for _, k := range sortedKeys(c.Apps) {
 			ic := c.Apps[k]
@@ -595,6 +610,40 @@ func handleCommand(m uiMsg) {
 		withConfig(func(c *Config) { c.NoAutoUpdateCheck = !m.On }, true)
 	case "setAutoFirmware":
 		withConfig(func(c *Config) { c.NoAutoFirmware = !m.On }, true)
+	case "setBackground":
+		withConfig(func(c *Config) {
+			b := &c.Background
+			switch m.Key {
+			case "bluetooth":
+				b.NoBluetooth = !m.On
+			case "appWatch":
+				b.NoAppWatch = !m.On
+			case "pickup":
+				b.NoPickup = !m.On
+			case "softMode":
+				b.NoSoftMode = !m.On
+			case "driveWatch":
+				b.NoDriveWatch = !m.On
+			}
+		}, true)
+		log.Printf("Hintergrund: %s = %v", m.Key, m.On)
+		diag.Addf("Schalter: %s = %v", m.Key, m.On)
+		if m.Key == "bluetooth" && bt != nil {
+			bt.Kick()
+		}
+		markDirty()
+	case "setDebug":
+		withConfig(func(c *Config) { c.Debug = m.On }, true)
+		diag.SetEnabled(m.On || debugLog)
+		markDirty()
+	case "saveDiag":
+		p, err := saveDiag()
+		if err != nil {
+			toast("error", "Diagnose konnte nicht gespeichert werden: "+err.Error())
+		} else {
+			toast("ok", "Diagnose gespeichert: "+p)
+			exec.Command("explorer", "/select,", p).Start()
+		}
 	case "setPort":
 		p := strings.ToUpper(strings.TrimSpace(m.Value))
 		withConfig(func(c *Config) { c.Port = p }, true)
@@ -666,4 +715,19 @@ func clampInt(v, lo, hi int) int {
 // openBluetoothSettings öffnet "Bluetooth und Geräte" in den Windows-Einstellungen.
 func openBluetoothSettings() {
 	exec.Command("rundll32", "url.dll,FileProtocolHandler", "ms-settings:bluetooth").Start()
+}
+
+// saveDiag schreibt den Diagnose-Puffer nach %APPDATA%\MakerDash\diagnose.txt.
+func saveDiag() (string, error) {
+	connected, port, rem := link.Connected()
+	b := background()
+	head := fmt.Sprintf("MakerDash %s – Diagnose vom %s\nDashboard: verbunden=%v %s Firmware %s Laufwerk %d\n"+
+		"Hintergrund: Bluetooth %v, Programmliste %v, Abholen %v, Software-Modus %v, Laufwerkssuche %v\n",
+		AppVersion, time.Now().Format("02.01.2006 15:04:05"), connected, port, rem.Version, rem.Drive,
+		!b.NoBluetooth, !b.NoAppWatch, !b.NoPickup, !b.NoSoftMode, !b.NoDriveWatch)
+	if !diag.Enabled() {
+		head += "(Diagnose ist ausgeschaltet – der Verlauf ist leer oder alt)\n"
+	}
+	p := filepath.Join(appDataDir(), "diagnose.txt")
+	return p, os.WriteFile(p, []byte(diag.Dump(head)), 0o644)
 }
